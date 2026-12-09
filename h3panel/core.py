@@ -1,0 +1,832 @@
+# -*- coding: utf-8 -*-
+"""H3 Panel core: settings, i18n, mode schema, tela CLI command builder, job queue.
+
+No UI code here, so any front-end (Tk now, Qt later) can reuse it.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shlex
+import shutil
+import subprocess
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable
+
+ROOT = Path(__file__).resolve().parent.parent
+DATA = ROOT / "data"
+LOCALES = ROOT / "locales"
+PLUGINS = ROOT / "plugins"
+SETTINGS_FILE = DATA / "settings.json"
+HISTORY_FILE = DATA / "history.json"
+NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "language": "zh-TW",
+    "tela_exe": "",            # empty = search bin/tela.exe, ../bin/tela.exe, PATH
+    "models_dir": "",
+    "output_dir": "",          # empty = ./outputs
+    "vram_budget": "auto",
+    "spark": "on",
+    "crf": 12,
+    "text_encoder": "",        # empty = tela default
+    "extra_args": "",
+    "engine": "serve",         # serve = models stay loaded (fast batches); render = one process per job
+    "tela_port": 8765,
+    "serve_idle_min": 0,       # stop serve after N idle minutes to free VRAM (0 = never)
+    "input_dir": "",           # default folder for file pickers (files are used in place, never copied)
+    "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
+    "t8_source": "api",        # api | local
+    "t8_api_base": "",
+    "t8_api_model": "",
+    "t8_api_key": "",
+    "t8_llama_server": "",
+    "t8_local_model": "",
+    "t8_local_mmproj": "",
+    "t8_language": "中文",
+    "t8_rewrite": "balanced",
+    "geometry": "",
+}
+
+# ---------------------------------------------------------------- json helpers
+
+def load_json(path: Path, default):
+    try:
+        return json.loads(path.read_text(encoding="utf-8-sig"))
+    except Exception:
+        return default
+
+
+def save_json(path: Path, obj) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Settings(dict):
+    def __init__(self) -> None:
+        super().__init__({**DEFAULT_SETTINGS, **load_json(SETTINGS_FILE, {})})
+
+    def save(self) -> None:
+        save_json(SETTINGS_FILE, dict(self))
+
+
+# ---------------------------------------------------------------- i18n
+
+class I18n:
+    """Keys are short ids; locale files are flat JSON. Missing keys fall back to zh-TW, then the key."""
+
+    def __init__(self, lang: str) -> None:
+        self.lang = lang
+        self.base = load_json(LOCALES / "zh-TW.json", {})
+        self.cur = load_json(LOCALES / f"{lang}.json", {}) if lang != "zh-TW" else self.base
+
+    def __call__(self, key: str, **kw) -> str:
+        s = self.cur[key] if key in self.cur else self.base.get(key, key)
+        return s.format(**kw) if kw else s
+
+    @staticmethod
+    def languages() -> list[str]:
+        return sorted(p.stem for p in LOCALES.glob("*.json"))
+
+
+# ---------------------------------------------------------------- H3 constants (from H3-tela Studio)
+
+FPS = 24
+VALID_FRAMES = [17 * (k + 1) + 5 for k in range(35)]          # 22 … 600 (H3 needs 17k+5)
+K8 = "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0"
+K6 = "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0"
+K25 = ("1.0,0.986,0.972,0.957,0.940,0.923,0.905,0.885,0.864,0.842,0.818,0.792,0.765,0.735,0.702,0.667,"
+       "0.628,0.585,0.538,0.486,0.429,0.364,0.290,0.207,0.111,0.0")
+TURBO_FL = "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
+TURBO_REF = "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors"
+PIKA_REF = "pika_h3_flex_ref2va_v1_bf16.safetensors"
+VIDEO_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1"]
+IMAGE_RATIOS = ["3:4", "4:3", "1:1", "9:16", "16:9"]
+SIDES = ["480", "544", "640", "736", "864", "1088"]
+MP_TIERS = ["2", "4", "8", "16"]
+
+
+def frames_for(seconds: float) -> int:
+    want = seconds * FPS - 0.5
+    return next((v for v in VALID_FRAMES if v >= want), VALID_FRAMES[-1])
+
+
+def snap32(v: float) -> int:
+    return max(64, round(v / 32) * 32)
+
+
+def ratio_value(r: str) -> float:
+    a, b = (float(x) for x in r.split(":"))
+    return a / b
+
+
+def video_size(ratio: str, side: int) -> str:
+    ar = ratio_value(ratio)
+    w, h = (snap32(side * ar), side) if ar >= 1 else (side, snap32(side / ar))
+    return f"{w}x{h}"
+
+
+def image_size(ratio: str, mp: float) -> str:
+    r = ratio_value(ratio)
+    return f"{round((mp * 1e6 * r) ** 0.5 / 32) * 32}x{round((mp * 1e6 / r) ** 0.5 / 32) * 32}"
+
+
+# Presets: id -> sampler options + LoRAs to add (looked up by file name inside models/loras)
+PRESETS: dict[str, list[dict[str, Any]]] = {
+    "ref": [
+        {"id": "turbo8", "sampler": "euler", "cfg": 1.5, "knots": K8, "loras": [TURBO_REF]},
+        {"id": "pika6", "sampler": "euler", "cfg": 1.5, "knots": K6, "loras": [PIKA_REF]},
+        {"id": "default", "cfg": 1.5},
+        {"id": "std25", "sampler": "euler", "cfg": 1.5, "knots": K25},
+    ],
+    "fl": [
+        {"id": "turbo8", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K8, "loras": [TURBO_FL]},
+        {"id": "std25", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K25},
+        {"id": "default"},
+    ],
+    "t2v": [
+        {"id": "turbo8", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K8, "loras": [TURBO_FL]},
+        {"id": "std25", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K25},
+        {"id": "default"},
+    ],
+    "img": [
+        {"id": "default"},
+        {"id": "std25", "sampler": "euler", "cfg": 1, "knots": K25},
+    ],
+}
+
+# Form schema shared by every UI. type: combo / text / multiline / int / float / check / file / files
+MODES: dict[str, dict[str, Any]] = {
+    "img": {"image": True, "ckpt_hint": r"h3[-_]?image|image", "fields": [
+        {"key": "pics", "type": "files", "kind": "image", "optional": True},
+        {"key": "ratio", "type": "combo", "options": IMAGE_RATIOS, "default": "3:4"},
+        {"key": "mp", "type": "combo", "options": MP_TIERS, "default": "4"},
+        {"key": "count", "type": "int", "default": 1, "min": 1, "max": 20},
+    ]},
+    "t2v": {"ckpt_hint": r"fl2va", "fields": [
+        {"key": "ratio", "type": "combo", "options": VIDEO_RATIOS, "default": "16:9"},
+        {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 25},
+        {"key": "audio", "type": "combo", "options": ["generate", "none"], "default": "generate"},
+        {"key": "window", "type": "check", "default": False},
+    ]},
+    "fl": {"ckpt_hint": r"fl2va", "fields": [
+        {"key": "first", "type": "file", "kind": "image", "optional": True},
+        {"key": "last", "type": "file", "kind": "image", "optional": True},
+        {"key": "ratio", "type": "combo", "options": ["auto", *VIDEO_RATIOS], "default": "auto"},
+        {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 25},
+        {"key": "audio", "type": "combo", "options": ["generate", "none"], "default": "generate"},
+    ]},
+    "ref": {"ckpt_hint": r"ref2va|singularity", "fields": [
+        {"key": "pics", "type": "files", "kind": "image"},
+        {"key": "video", "type": "file", "kind": "video", "optional": True},
+        {"key": "audio_file", "type": "file", "kind": "audio", "optional": True},
+        {"key": "ratio", "type": "combo", "options": ["auto", *VIDEO_RATIOS], "default": "auto"},
+        {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 25},
+        {"key": "audio", "type": "combo", "options": ["forced", "generate", "none"], "default": "forced"},
+        {"key": "window", "type": "check", "default": False},
+    ]},
+}
+# Fields every mode has (rendered by the UI around the mode fields)
+COMMON_FIELDS = [
+    {"key": "checkpoint", "type": "combo"},
+    {"key": "preset", "type": "combo"},
+    {"key": "loras", "type": "loras", "default": []},
+    {"key": "prompt", "type": "multiline"},
+    {"key": "prompt_neg", "type": "text"},
+    {"key": "seed", "type": "int", "default": -1, "min": -1, "max": 2**31 - 1},
+]
+EXT = {"image": (".png", ".jpg", ".jpeg", ".webp", ".bmp"), "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"),
+       "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
+
+
+def default_values(mode: str) -> dict[str, Any]:
+    vals = {f["key"]: f.get("default", "" if f["type"] not in ("files",) else []) for f in COMMON_FIELDS}
+    vals.update({f["key"]: f.get("default", [] if f["type"] == "files" else "") for f in MODES[mode]["fields"]})
+    vals["preset"] = PRESETS[mode][0]["id"]
+    vals["loras"] = []
+    vals.pop("lora", None)
+    vals.pop("lora_strength", None)
+    return vals
+
+
+# ---------------------------------------------------------------- paths & models
+
+def tela_exe(s: Settings) -> str:
+    if s.get("tela_exe") and Path(s["tela_exe"]).is_file():
+        return s["tela_exe"]
+    for c in (ROOT / "bin" / "tela.exe", ROOT.parent / "bin" / "tela.exe", ROOT / "tela.exe"):
+        if c.is_file():
+            return str(c)
+    return shutil.which("tela") or "tela"
+
+
+def _is_models(p: Path) -> bool:
+    return p.is_dir() and (p / "diffusion_models").is_dir()
+
+
+def detect_models_dir(s: Settings) -> str:
+    """ComfyUI-style models folder: env TELA_MODELS → what `tela doctor` uses → common ComfyUI locations."""
+    env = os.environ.get("TELA_MODELS", "")
+    if env and _is_models(Path(env)):
+        return env
+    try:
+        r = subprocess.run([tela_exe(s), "doctor"], capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=60, creationflags=NOWIN)
+        m = re.search(r"^\s*models\s+(.+?)\s+\[", r.stdout or "", re.M)
+        if m and _is_models(Path(m.group(1).strip())):
+            return m.group(1).strip()
+    except Exception:  # noqa: BLE001
+        pass
+    home = Path.home()
+    cands = [ROOT / "models", ROOT.parent / "models", home / "Documents" / "comfy" / "ComfyUI" / "models",
+             home / "Documents" / "ComfyUI" / "models", home / "ComfyUI" / "models"]
+    for drv in "CDEF":
+        cands += [Path(f"{drv}:/ComfyUI/models"), Path(f"{drv}:/ComfyUI_windows_portable/ComfyUI/models"),
+                  Path(f"{drv}:/AIGC/ComfyUI_windows_portable/ComfyUI/models")]
+    return next((str(c) for c in cands if _is_models(c)), "")
+
+
+def models_dir(s: Settings) -> Path:
+    if s.get("models_dir") and Path(s["models_dir"]).is_dir():
+        return Path(s["models_dir"])
+    found = detect_models_dir(s)
+    if found:
+        s["models_dir"] = found          # remember it; shown in Settings
+        s.save()
+        return Path(found)
+    return ROOT / "models"
+
+
+def output_dir(s: Settings) -> Path:
+    d = Path(s["output_dir"]) if s.get("output_dir") else ROOT / "outputs"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+# Other model families that live in the same ComfyUI folders (from Tela Studio's model_registry)
+NON_H3 = ("flux", "klein", "wan2", "wan_", "ltx", "hunyuan", "qwen_image", "qwen-image", "qwen2", "z_image", "z-image",
+          "sdxl", "sd3", "sd15", "cosmos", "mochi", "cogvideo", "ace_step", "music", "controlnet", "pony",
+          "illustrious", "seedvr", "taeh3", "chroma", "hidream", "lumina", "pixart", "kolors", "auraflow")
+
+
+def _h3_like(rel: str) -> bool:
+    low = rel.lower()
+    return not any(k in low for k in NON_H3)
+
+
+_SCAN_CACHE: dict[str, Any] = {}
+
+
+def scan_models(s: Settings, refresh: bool = False) -> dict[str, list[str]]:
+    """H3 checkpoints = diffusion_models/*.safetensors except known other families (≥ 5 GB); LoRAs likewise."""
+    m = models_dir(s)
+    key = str(m)
+    if not refresh and _SCAN_CACHE.get("key") == key and time.time() - _SCAN_CACHE.get("t", 0) < 30:
+        return _SCAN_CACHE["data"]
+    ck, lo = [], []
+    if (m / "diffusion_models").is_dir():
+        for p in sorted((m / "diffusion_models").rglob("*.safetensors"), key=lambda x: x.name.lower()):
+            rel = p.relative_to(m / "diffusion_models").as_posix()
+            try:
+                big = p.stat().st_size > 5 * 2**30
+            except OSError:
+                big = False
+            if big and _h3_like(rel):
+                ck.append(str(p))
+    if (m / "loras").is_dir():
+        for p in sorted((m / "loras").rglob("*.safetensors"), key=lambda x: x.as_posix().lower()):
+            rel = p.relative_to(m / "loras").as_posix()
+            if not rel.lower().startswith(("_ascii/", "_h3tela_ascii/")) and _h3_like(rel):
+                lo.append(rel)
+    data = {"checkpoints": ck, "loras": lo}
+    _SCAN_CACHE.update(key=key, t=time.time(), data=data)
+    return data
+
+
+def find_lora(loras: list[str], name: str) -> str:
+    return next((x for x in loras if Path(x).name.lower() == name.lower()), "")
+
+
+def _short_path(p: str) -> str:
+    """Windows 8.3 short name (ASCII) when the volume has them; '' otherwise."""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(32768)
+        if ctypes.windll.kernel32.GetShortPathNameW(str(p), buf, 32768) and buf.value.isascii():
+            return buf.value
+    except Exception:  # noqa: BLE001
+        pass
+    return ""
+
+
+def ascii_path(path: str, s: Settings) -> str:
+    """tela on Windows cannot open non-ASCII paths. Use the 8.3 short name if possible, otherwise one
+    hard link per file (same name every time, so nothing piles up; a hard link takes no extra space)."""
+    if os.name != "nt" or not path or path.isascii():
+        return path
+    src = Path(path)
+    if not src.exists():
+        return path
+    short = _short_path(str(src))
+    if short:
+        return short
+    if src.is_dir():
+        return path
+    h = hashlib.md5(str(src).encode("utf-8")).hexdigest()[:12]
+    # hard links only work on the same drive: keep the link folder next to the panel if possible, else on that drive
+    same_drive = Path(src.anchor).resolve() == Path(ROOT.anchor).resolve()
+    cache = (DATA / "_ascii") if same_drive else Path(src.anchor) / "_h3panel_ascii"
+    cache.mkdir(parents=True, exist_ok=True)
+    dst = cache / f"{h}{src.suffix.lower()}"
+    if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+        dst.unlink(missing_ok=True)
+        try:
+            os.link(src, dst)
+        except OSError:
+            shutil.copy2(src, dst)
+    return str(dst)
+
+
+# ---------------------------------------------------------------- job plan (shared by serve and render)
+
+class JobError(ValueError):
+    pass
+
+
+def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: int) -> dict[str, Any]:
+    """Validate a form and turn it into {profile, req}.
+
+    profile = what tela loads at start (checkpoint, LoRAs) -> changing it restarts `tela serve`.
+    req     = the per-job JSON for POST /render (also turned into `tela render` flags).
+    """
+    if not str(v.get("prompt") or "").strip():
+        raise JobError("err_prompt")
+    ck = v.get("checkpoint") or ""
+    if not Path(ck).is_file():
+        raise JobError("err_ckpt")
+    spec = MODES[mode]
+    models = scan_models(s)
+    preset = next((p for p in PRESETS[mode] if p["id"] == v.get("preset")), PRESETS[mode][0])
+    A = lambda p: ascii_path(p, s)  # noqa: E731
+
+    lowbit = bool(re.search(r"int4|w4a8|w4a4|nvfp4", Path(ck).name, re.I))
+    loras = lora_stack(preset, v, models["loras"], lowbit)
+
+    req: dict[str, Any] = {"prompt": str(v["prompt"]).strip(), "seed": seed}
+    if preset.get("sampler"):
+        req["sampler"] = preset["sampler"]
+    if "cfg" in preset:
+        req["cfg"] = float(preset["cfg"])
+    opts = []
+    if preset.get("knots"):
+        opts.append("knots=" + preset["knots"])
+    if preset.get("shift"):
+        opts.append("shift=" + preset["shift"])
+    if opts:
+        req["options"] = opts
+
+    if spec.get("image"):
+        req.update(size=image_size(v["ratio"], float(v["mp"])), frames=1, audio="none")
+        if v.get("pics"):
+            req["refs"] = [A(p) for p in v["pics"]]
+    else:
+        frames = frames_for(float(v.get("seconds") or 5))
+        req["frames"] = frames
+        ratio = v.get("ratio") or "16:9"
+        if ratio != "auto":
+            req["size"] = video_size(ratio, int(v.get("side") or 736))
+        elif mode == "ref":
+            req["size"] = "0.92mp"
+        audio = v.get("audio") or "generate"
+        if mode == "fl":
+            if not (v.get("first") or v.get("last")):
+                raise JobError("err_fl_need")
+            if v.get("first"):
+                req["first_frame"] = A(v["first"])
+            if v.get("last"):
+                req["last_frame"] = A(v["last"])
+        if mode == "ref":
+            pics, video = v.get("pics") or [], v.get("video") or ""
+            if not pics and not video:
+                raise JobError("err_ref_need")
+            req["refs"] = [A(p) for p in pics] + ([A(video)] if video else []) \
+                + ([A(v["audio_file"])] if v.get("audio_file") else [])
+            if audio == "forced" and not (video or v.get("audio_file")):
+                audio = "generate"                      # no original sound to keep
+        req["audio"] = audio
+        req["crf"] = int(s.get("crf") or 12)
+        if v.get("window") and frames > 141:
+            req.update(window_frames=141, window_overlap=39, cfg=1.0)   # tela: windows need CFG 1
+    if v.get("prompt_neg") and float(req.get("cfg", 1)) > 1:
+        req["prompt_neg"] = v["prompt_neg"]
+    req["out"] = str(out_path)
+    try:
+        extra = shlex.split(s.get("extra_args") or "", posix=(os.name != "nt"))
+    except ValueError:
+        raise JobError("err_extra_args")
+    profile = {"checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
+               "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": s.get("text_encoder") or "",
+               "extra": extra, "models": A(str(models_dir(s)))}
+    return {"profile": profile, "req": req}
+
+
+def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> list[list]:
+    """Preset LoRAs first, then the user's list. Same file twice → the user's row wins (strength/mode).
+    Pre-quantized INT4/NVFP4 checkpoints only accept branch mode, so fold is turned into branch there."""
+    user = v.get("loras")
+    if user is None and v.get("lora"):                       # single-LoRA forms from older versions
+        user = [[v["lora"], v.get("lora_strength", 1.0), "auto"]]
+    stack: list[list] = []
+    for want in preset.get("loras", []):
+        hit = find_lora(available, want)
+        if not hit:
+            raise JobError("err_preset_lora:" + want)
+        stack.append([hit, 1.0, "auto"])
+    for item in user or []:
+        file, st, mode = (list(item) + [1.0, "auto"])[:3]
+        if not file:
+            continue
+        try:
+            st = float(st)                       # no range limit: some LoRAs are meant for ±10 or more
+        except (TypeError, ValueError):
+            raise JobError("err_lora_strength")
+        stack = [x for x in stack if Path(x[0]).name.lower() != Path(file).name.lower()]
+        stack.append([file, round(st, 3), mode or "auto"])
+    out = []
+    for file, st, mode in stack:
+        if mode == "auto":
+            mode = "branch" if lowbit else ""
+        elif lowbit and mode == "fold":
+            mode = "branch"
+        out.append([file, st, mode])
+    return out
+
+
+def _profile_flags(pr: dict[str, Any]) -> list[str]:
+    f = ["--models", pr["models"], "--checkpoint", pr["checkpoint"], "--lora", "none"]   # none = clear tela's presets
+    for file, st, m in pr["loras"] or []:
+        f += ["--lora", f"{file}:{st:g}" + (f":{m}" if m else "")]
+    if pr["text_encoder"]:
+        f += ["--text-encoder", pr["text_encoder"]]
+    f += ["--spark", pr["spark"]]
+    if pr["vram_budget"] != "auto":
+        f += ["--vram-budget", pr["vram_budget"]]
+    return f + list(pr["extra"])
+
+
+def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
+    """One-shot `tela render` (reloads the model every job)."""
+    r, pr = plan["req"], plan["profile"]
+    cmd = [tela_exe(s), "render", *_profile_flags(pr)]
+    for k in ("size", "frames", "audio", "crf", "sampler", "cfg", "steps", "window_frames", "window_overlap", "seed"):
+        if k in r:
+            val = f"{r[k]:g}" if isinstance(r[k], float) else str(r[k])
+            cmd += ["--" + k.replace("_", "-"), val]
+    for o in r.get("options", []):
+        k, _, val = o.partition("=")
+        cmd += ["--" + k, val]
+    for ref in r.get("refs", []):
+        cmd += ["--ref", ref]
+    for k in ("first_frame", "last_frame"):
+        if r.get(k):
+            cmd += ["--" + k.replace("_", "-"), r[k]]
+    if r.get("prompt_neg"):
+        cmd += ["--prompt-neg", r["prompt_neg"]]
+    return cmd + ["--prompt", r["prompt"], "-o", r["out"]]
+
+
+def build_command(mode, v, s, out_path, seed) -> list[str]:
+    return render_command(build_plan(mode, v, s, out_path, seed), s)
+
+
+# ---------------------------------------------------------------- tela serve (models stay loaded between jobs)
+
+def _free_port(pref: int) -> int:
+    import socket
+    for port in (pref, 0):
+        with socket.socket() as so:
+            try:
+                so.bind(("127.0.0.1", port))
+                return so.getsockname()[1]
+            except OSError:
+                continue
+    return pref
+
+
+def _read_lines(stream, emit: Callable[[str], None]) -> None:
+    buf = b""
+    while True:
+        ch = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+        if not ch:
+            break
+        buf += ch
+        parts = re.split(rb"[\r\n]", buf)
+        buf = parts.pop()
+        for raw in parts:
+            line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.decode("utf-8", "replace")).strip()
+            if line:
+                emit(line)
+
+
+class TelaServe:
+    def __init__(self, s: Settings, log: Callable[[str], None]) -> None:
+        self.s, self.log = s, log
+        self.proc: subprocess.Popen | None = None
+        self.profile: dict | None = None
+        self.port = 0
+        self.lock = threading.RLock()
+        self.last_used = time.time()
+
+    @property
+    def url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    def alive(self) -> bool:
+        return self.proc is not None and self.proc.poll() is None
+
+    def health(self) -> dict:
+        import urllib.request
+        try:
+            with urllib.request.urlopen(self.url + "/health", timeout=2) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def ensure(self, profile: dict, cancelled: Callable[[], bool]) -> None:
+        """Start (or restart) serve when the loaded profile differs; block until /health says ready."""
+        with self.lock:
+            if self.alive() and self.profile == profile:
+                return
+            self.stop()
+            self.port = _free_port(int(self.s.get("tela_port") or 8765))
+            cmd = [tela_exe(self.s), "serve", *_profile_flags(profile), "--preview", "off",
+                   "--listen", f"127.0.0.1:{self.port}"]
+            self.log("$ " + command_preview(cmd))
+            exe = Path(cmd[0])
+            self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         creationflags=NOWIN, cwd=str(exe.parent) if exe.is_file() else None,
+                                         env=dict(os.environ, NO_COLOR="1"))
+            self.profile = profile
+            threading.Thread(target=_read_lines, args=(self.proc.stdout, self.log), daemon=True).start()
+        t0 = time.time()
+        while time.time() - t0 < 900:
+            if cancelled():
+                self.stop()
+                raise JobError("cancelled")
+            if not self.alive():
+                self.profile = None
+                raise JobError("err_serve_exit")
+            if self.health().get("ready"):
+                return
+            time.sleep(1)
+        self.stop()
+        raise JobError("err_serve_timeout")
+
+    def render(self, req: dict) -> dict:
+        import urllib.error
+        import urllib.request
+        data = json.dumps(req, ensure_ascii=False).encode("utf-8")
+        rq = urllib.request.Request(self.url + "/render", data=data, method="POST",
+                                    headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(rq, timeout=None) as r:
+                res = json.loads(r.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            try:
+                res = json.loads(e.read().decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                res = {"ok": False, "error": f"HTTP {e.code}"}
+        except Exception as e:  # noqa: BLE001 - e.g. serve killed while rendering
+            res = {"ok": False, "error": str(e)}
+        self.last_used = time.time()
+        return res
+
+    def free_vram(self) -> dict:
+        import urllib.request
+        if not self.alive():
+            return {"ok": False, "error": "not running"}
+        try:
+            rq = urllib.request.Request(self.url + "/free", data=b"{}", method="POST",
+                                        headers={"Content-Type": "application/json"})
+            with urllib.request.urlopen(rq, timeout=60) as r:
+                return json.loads(r.read().decode("utf-8"))
+        except Exception as e:  # noqa: BLE001
+            return {"ok": False, "error": str(e)}
+
+    def stop(self) -> None:
+        with self.lock:
+            p, self.proc, self.profile = self.proc, None, None
+            if p and p.poll() is None:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NOWIN)
+                else:
+                    p.terminate()
+                    try:
+                        p.wait(timeout=10)
+                    except subprocess.TimeoutExpired:
+                        p.kill()
+
+
+# ---------------------------------------------------------------- queue
+
+class Queue:
+    """Serial job runner. engine=serve keeps tela loaded between jobs; engine=render runs one process per job.
+    Callbacks run on worker threads; the UI must marshal them to its own thread."""
+
+    def __init__(self, settings: Settings, on_event: Callable[[str, dict], None]) -> None:
+        self.s = settings
+        self.on_event = on_event
+        self.jobs: list[dict] = []
+        self.current: dict | None = None
+        self.proc: subprocess.Popen | None = None
+        self.cond = threading.Condition()
+        self.history: list[dict] = load_json(HISTORY_FILE, [])
+        self.serve = TelaServe(settings, self._serve_log)
+        import atexit
+        atexit.register(self.serve.stop)          # never leave tela serve holding VRAM, even after a crash
+        threading.Thread(target=self._worker, daemon=True).start()
+        threading.Thread(target=self._idle_watch, daemon=True).start()
+
+    def engine(self) -> str:
+        return "render" if self.s.get("engine") == "render" else "serve"
+
+    # ---- submit / cancel
+    def submit(self, mode: str, values: dict[str, Any]) -> list[str]:
+        count = int(values.get("count") or 1) if MODES[mode].get("image") else 1
+        base_seed = int(values.get("seed") if values.get("seed") not in ("", None) else -1)
+        ids = []
+        for i in range(count):
+            seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF if base_seed < 0 else base_seed + i
+            ext = ".png" if MODES[mode].get("image") else ".mp4"
+            day = output_dir(self.s) / time.strftime("%Y%m%d")
+            day.mkdir(parents=True, exist_ok=True)
+            out = day / f"{mode}_{time.strftime('%H%M%S')}_{seed}{ext}"
+            render_to = out
+            if os.name == "nt" and not str(out).isascii():       # tela cannot write non-ASCII paths
+                tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
+                tmp.mkdir(parents=True, exist_ok=True)
+                render_to = tmp / out.name
+            plan = build_plan(mode, values, self.s, render_to, seed)     # raises JobError before queueing
+            job = {"id": uuid.uuid4().hex[:8], "mode": mode, "values": dict(values), "seed": seed, "plan": plan,
+                   "cmd": render_command(plan, self.s), "out": str(out), "render_to": str(render_to),
+                   "status": "queued", "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+            with self.cond:
+                self.jobs.append(job)
+                self.cond.notify()
+            ids.append(job["id"])
+            self.on_event("queued", job)
+        return ids
+
+    def cancel(self, jid: str) -> None:
+        with self.cond:
+            for j in self.jobs:
+                if j["id"] == jid:
+                    self.jobs.remove(j)
+                    j["status"] = "cancelled"
+                    self.on_event("removed", j)
+                    return
+            if self.current and self.current["id"] == jid:
+                self._abort_current()
+
+    def cancel_all(self) -> None:
+        with self.cond:
+            for j in self.jobs:
+                j["status"] = "cancelled"
+                self.on_event("removed", j)
+            self.jobs.clear()
+            if self.current:
+                self._abort_current()
+
+    def _abort_current(self) -> None:
+        self.current["cancel"] = True
+        p = self.proc
+        if p and p.poll() is None:
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, creationflags=NOWIN)
+            else:
+                p.kill()
+        if self.engine() == "serve":
+            self.serve.stop()             # tela serve has no per-job cancel; stopping it aborts the render
+
+    def release(self) -> None:
+        """Unload tela serve (frees VRAM). Refused while a job runs."""
+        if not self.current:
+            self.serve.stop()
+            self.on_event("serve", {"state": "stopped"})
+
+    def shutdown(self) -> None:
+        self.cancel_all()
+        self.serve.stop()
+
+    # ---- serve helpers
+    def _serve_log(self, line: str) -> None:
+        cur = self.current
+        self.on_event("log", {"id": cur["id"] if cur else "", "line": line})
+
+    def _idle_watch(self) -> None:
+        """Stop tela serve after N idle minutes so the GPU is free for other programs (0 = keep loaded)."""
+        while True:
+            time.sleep(20)
+            try:
+                mins = float(self.s.get("serve_idle_min") or 0)
+            except (TypeError, ValueError):
+                mins = 0
+            if mins > 0 and self.serve.alive() and not self.current and not self.jobs \
+                    and time.time() - self.serve.last_used > mins * 60:
+                self.serve.stop()
+                self.on_event("serve", {"state": "stopped_idle"})
+
+    # ---- worker
+    def _run_serve(self, job: dict) -> None:
+        if self.serve.alive() and self.serve.profile != job["plan"]["profile"]:
+            self.on_event("log", {"id": job["id"], "line": "— profile changed, restarting tela serve —"})
+        job["stage"] = "loading"
+        self.on_event("stage", job)
+        self.serve.ensure(job["plan"]["profile"], lambda: bool(job.get("cancel")))
+        job["stage"] = "rendering"
+        self.on_event("stage", job)
+        res = self.serve.render(job["plan"]["req"])
+        if not res.get("ok") and not job.get("cancel"):
+            job["error"] = str(res.get("error") or res)
+
+    def _run_cli(self, job: dict) -> None:
+        tail: list[str] = []
+
+        def emit(line: str) -> None:
+            tail.append(line)
+            del tail[:-40]
+            self.on_event("log", {"id": job["id"], "line": line})
+
+        job["stage"] = "rendering"
+        self.on_event("stage", job)
+        exe = Path(job["cmd"][0])
+        self.proc = subprocess.Popen(job["cmd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NOWIN,
+                                     cwd=str(exe.parent) if exe.is_file() else None)
+        _read_lines(self.proc.stdout, emit)
+        rc = self.proc.wait()
+        self.proc = None
+        if rc != 0 and not job.get("cancel"):
+            job["error"] = "\n".join(tail[-8:]) or f"exit {rc}"
+
+    def _worker(self) -> None:
+        while True:
+            with self.cond:
+                while not self.jobs:
+                    self.cond.wait()
+                job = self.jobs.pop(0)
+                self.current = job
+            job["status"] = "running"
+            job["started"] = time.time()
+            job["engine"] = self.engine()
+            self.on_event("started", job)
+            try:
+                if job["engine"] == "serve":
+                    self._run_serve(job)
+                else:
+                    self._run_cli(job)
+                out = Path(job["out"])
+                if job["render_to"] != job["out"] and Path(job["render_to"]).is_file():
+                    shutil.move(job["render_to"], out)
+                if job.get("cancel"):
+                    job["status"] = "cancelled"
+                elif out.is_file() and not job.get("error"):
+                    job["status"] = "done"
+                else:
+                    job["status"] = "error"
+                    job["error"] = job.get("error") or "no output file"
+            except JobError as e:
+                job["status"] = "cancelled" if job.get("cancel") else "error"
+                job["error"] = str(e)
+            except FileNotFoundError:
+                job["status"], job["error"] = "error", f"tela.exe not found: {job['cmd'][0]}"
+            except Exception as e:  # noqa: BLE001
+                job["status"], job["error"] = "error", str(e)
+            job["elapsed"] = round(time.time() - job["started"], 1)
+            with self.cond:
+                self.current = None
+            if job["status"] != "cancelled":
+                rec = {k: job.get(k) for k in ("id", "mode", "values", "seed", "out", "status", "error", "created",
+                                               "elapsed", "engine")}
+                self.history.insert(0, rec)
+                del self.history[500:]
+                save_json(HISTORY_FILE, self.history)
+            self.on_event("finished", job)
+
+
+def command_preview(cmd: list[str]) -> str:
+    return subprocess.list2cmdline(cmd) if os.name == "nt" else " ".join(shlex.quote(c) for c in cmd)
+
+
+def plugins() -> list[Path]:
+    PLUGINS.mkdir(exist_ok=True)
+    return sorted(p for p in PLUGINS.iterdir() if p.suffix.lower() in (".py", ".pyw", ".bat"))
