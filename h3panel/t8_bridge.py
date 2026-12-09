@@ -194,6 +194,51 @@ def _patch_local_runtime(load, s: dict) -> None:
     rt.load_python_runtime_spec = no_python_runtime
     rt.available_runtime_specs = with_custom
 
+    # extra llama-server arguments (e.g. Qwen4-35B-A3B: -ot per_layer_token_embd=CPU --fit on)
+    server_cls = getattr(rt, "LlamaServer", None)
+    if server_cls is not None and hasattr(server_cls, "_start_arguments"):
+        orig_args = server_cls._start_arguments
+
+        def start_arguments(self):
+            import shlex
+            base = orig_args(self)
+            extra = shlex.split(str(_CUR.get("t8_llama_args") or ""), posix=(os.name != "nt"))
+            locked = {"--model", "-m", "--alias", "-a", "--api-key", "--host", "--port", "--mmproj", "-mm"}
+            extra = [t.strip('"') for t in extra if t.split("=", 1)[0] not in locked]
+            flags = {t.split("=", 1)[0] for t in extra if t.startswith("-")} - {"-ot", "--override-tensor"}
+            out, i = [base[0]], 1
+            while i < len(base):                      # a flag given in extra replaces the node's own value
+                has_val = i + 1 < len(base) and not base[i + 1].startswith("-")
+                if base[i].startswith("-") and base[i] in flags:
+                    i += 2 if has_val else 1
+                    continue
+                out.append(base[i])
+                i += 1
+            return out + extra
+
+        server_cls._start_arguments = start_arguments
+
+
+def _install_extra_body() -> None:
+    """Merge Settings → extra request JSON into every chat request the node sends (API mode)."""
+    import requests
+    if getattr(requests.Session.request, "_h3panel", False):
+        return
+    orig = requests.Session.request
+
+    def request(self, method, url, *args, **kwargs):
+        extra = _CUR.get("_extra_body")
+        body = kwargs.get("json")
+        if extra and str(method).upper() == "POST" and isinstance(body, dict) and "messages" in body:
+            merged = dict(body)
+            for k, v in extra.items():
+                merged[k] = {**merged[k], **v} if isinstance(v, dict) and isinstance(merged.get(k), dict) else v
+            kwargs["json"] = merged
+        return orig(self, method, url, *args, **kwargs)
+
+    request._h3panel = True
+    requests.Session.request = request
+
 
 def _llama_server_ok(s: dict) -> bool:
     import shutil
@@ -258,6 +303,18 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     with _LOCK:
         _CUR.clear()
         _CUR.update(s)
+        _CUR["_extra_body"] = None
+        raw = str(s.get("t8_api_extra") or "").strip()
+        if raw and s.get("t8_source") != "local":
+            import json as _json
+            try:
+                val = _json.loads(raw)
+            except ValueError:
+                raise T8Error("t8_bad_extra")
+            if not isinstance(val, dict):
+                raise T8Error("t8_bad_extra")
+            _CUR["_extra_body"] = val
+            _install_extra_body()
         mods = _boot(s)
         prov = _provider(s, mods)
         lang = s.get("t8_language") or "中文"

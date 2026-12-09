@@ -181,5 +181,10 @@
   "saved_done": "Saved: {name}",
   "saved_loaded": "Loaded: {name}",
   "saved_missing": "These files no longer exist (skipped):",
-  "saved_confirm_delete": "Delete \"{name}\"?"
+  "saved_confirm_delete": "Delete \"{name}\"?",
+  "s_t8_api_extra": "Extra request JSON",
+  "s_t8_api_extra_hint": "optional; Qwen4 no-thinking: {\"chat_template_kwargs\": {\"reasoning_effort\": \"off\"}}",
+  "s_t8_llama_args": "llama-server extra args",
+  "s_t8_llama_args_hint": "optional; Qwen4-35B-A3B: -ot per_layer_token_embd=CPU --fit on",
+  "t8_bad_extra": "Extra request JSON must be a JSON object"
 }

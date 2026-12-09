@@ -21,8 +21,8 @@ SECTIONS = [
     ]),
     ("sec_t8", [
         ("t8_node_dir", "dir"), ("t8_source", "combo", ["api", "local"]),
-        ("t8_api_base", "text"), ("t8_api_model", "text"), ("t8_api_key", "password"),
-        ("t8_llama_server", "file"), ("t8_local_model", "gguf"), ("t8_local_mmproj", "gguf"),
+        ("t8_api_base", "text"), ("t8_api_model", "text"), ("t8_api_key", "password"), ("t8_api_extra", "text"),
+        ("t8_llama_server", "file"), ("t8_local_model", "gguf"), ("t8_local_mmproj", "gguf"), ("t8_llama_args", "text"),
         ("t8_language", "combo", ["中文", "English"]), ("t8_rewrite", "combo", ["strict", "balanced", "creative"]),
     ]),
 ]

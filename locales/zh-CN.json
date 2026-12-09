@@ -181,5 +181,10 @@
   "saved_done": "已保存设置：{name}",
   "saved_loaded": "已加载设置：{name}",
   "saved_missing": "以下文件已不存在（已略过），请重新选择：",
-  "saved_confirm_delete": "确定删除「{name}」？"
+  "saved_confirm_delete": "确定删除「{name}」？",
+  "s_t8_api_extra": "额外请求参数",
+  "s_t8_api_extra_hint": "JSON，选填；Qwen4 关闭思考：{\"chat_template_kwargs\": {\"reasoning_effort\": \"off\"}}",
+  "s_t8_llama_args": "llama-server 额外参数",
+  "s_t8_llama_args_hint": "选填；Qwen4-35B-A3B 建议：-ot per_layer_token_embd=CPU --fit on",
+  "t8_bad_extra": "「额外请求参数」必须是 JSON 对象，例如 {\"chat_template_kwargs\": {\"reasoning_effort\": \"off\"}}"
 }

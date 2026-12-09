@@ -100,6 +100,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "t8_llama_server": "",
     "t8_local_model": "",
     "t8_local_mmproj": "",
+    "t8_api_extra": "",        # JSON merged into every API request, e.g. Qwen4 no-thinking
+    "t8_llama_args": "",       # extra llama-server args for local mode, e.g. Qwen4-35B-A3B
     "t8_language": "中文",
     "t8_rewrite": "balanced",
     "geometry": "",
