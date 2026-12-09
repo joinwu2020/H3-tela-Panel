@@ -147,6 +147,19 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 
 此外每個分頁關閉時的內容會自動保留；「佇列與歷史」的「載回表單」可叫回任何一次生成的完整設定。
 
+### 成品的參數紀錄（`.meta.json`）
+
+每支成功的影片 / 圖片旁邊會自動寫一個同名的 `.meta.json`，例如 `ref_170441_1566693740.mp4` → `ref_170441_1566693740.meta.json`：
+
+| 欄位 | 內容 |
+|---|---|
+| `checkpoint` / `lora` / `lora2` / `size` / `seconds` / `frames` / `seed` / `prompt` | 與 Tela Studio 的 meta 格式相同（`tela_model_tag.py` 等工具可直接讀） |
+| `loras` | 全部 LoRA：檔案、強度、模式 |
+| `params` | 表單原樣（採樣預設、素材路徑、比例、秒數…） |
+| `tela.serve_args` / `tela.render_request` | 實際送給 tela 的啟動參數與生成請求（render 引擎另有 `render_command`） |
+| `tela_version` / `engine` / `elapsed_s` | tela 版本、執行引擎、總耗時 |
+| `result` | tela 回傳的時間統計（wall_ms、dit_ms、decode_ms…，依 tela 版本而定） |
+
 ### 佇列與歷史
 
 - 任務依序執行，顯示階段（載入模型 / 生成中）與已執行時間；serve 長時間沒有輸出時，每 15 秒顯示一次心跳。

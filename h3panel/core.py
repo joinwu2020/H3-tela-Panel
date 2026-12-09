@@ -885,6 +885,7 @@ class Queue:
             job["stage"] = "rendering"
             self.on_event("stage", job)
             res = self.serve.render(job["plan"]["req"], lambda: bool(job.get("cancel")))
+        job["result"] = {k: v for k, v in res.items() if k != "tail"}
         if not res.get("ok") and not job.get("cancel"):
             msg = str(res.get("error") or "") or json.dumps({k: v for k, v in res.items() if k != "tail"}, ensure_ascii=False)
             job["error"] = msg + ("\n\n--- tela ---\n" + res["tail"] if res.get("tail") else "")
@@ -932,6 +933,10 @@ class Queue:
                     job["status"] = "cancelled"
                 elif out.is_file() and not job.get("error"):
                     job["status"] = "done"
+                    try:
+                        write_meta(job, self.s, self.serve)
+                    except Exception as e:  # noqa: BLE001 - a meta file must never fail the render
+                        self.on_event("log", {"id": job["id"], "line": f"meta.json not written: {e}"})
                 else:
                     job["status"] = "error"
                     job["error"] = job.get("error") or "no output file"
@@ -954,6 +959,66 @@ class Queue:
                 del self.history[500:]
                 save_json(HISTORY_FILE, self.history)
             self.on_event("finished", job)
+
+
+def _tela_version(exe: str) -> str:
+    try:
+        key = f"{exe}|{Path(exe).stat().st_mtime}"
+    except OSError:
+        key = exe
+    if key not in _VERSION:
+        m = re.search(r"v(\d+\.\d+\.\d+)", run_tela([exe, "--version"], timeout=15) or "")
+        _VERSION[key] = m.group(1) if m else ""
+    return _VERSION[key]
+
+
+_VERSION: dict[str, str] = {}
+
+
+def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path:
+    """<output>.meta.json next to the video/image: everything needed to know and repeat this render.
+    Top-level keys follow Tela Studio's meta format (checkpoint / lora / lora2 / size / seconds / frames / prompt),
+    so tools such as tela_model_tag.py read it too."""
+    plan, v = job["plan"], job["values"]
+    req, prof = plan["req"], plan["profile"]
+    out = Path(job["out"])
+    loras = [{"file": f, "strength": st, "mode": m or "auto"} for f, st, m in prof["loras"]]
+    frames = int(req.get("frames") or 1)
+    meta = {
+        "kind": "image" if MODES[job["mode"]].get("image") else "video",
+        "mode": job["mode"],
+        "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+        "app": "H3 Panel",
+        "tela_version": _tela_version(tela_exe(s)),
+        "engine": job.get("engine"),
+        "elapsed_s": round(time.time() - job.get("started", time.time()), 1),
+        "checkpoint": Path(v.get("checkpoint") or prof["checkpoint"]).name,
+        "lora": Path(loras[0]["file"]).name if loras else "",
+        "lora2": Path(loras[1]["file"]).name if len(loras) > 1 else "",
+        "loras": loras,
+        "size": req.get("size", "auto"),
+        "seconds": round(frames / FPS, 3) if frames > 1 else 0,
+        "frames": frames,
+        "seed": job["seed"],
+        "prompt": req.get("prompt", ""),
+        "prompt_neg": req.get("prompt_neg", ""),
+        "params": {                                   # the form as filled in (load back with 載回表單)
+            **{k: val for k, val in v.items() if k not in ("prompt",)},
+            "preset": v.get("preset"), "seed": job["seed"],
+            "lora_strength": loras[0]["strength"] if loras else None,
+            "lora2_strength": loras[1]["strength"] if len(loras) > 1 else None,
+        },
+        "tela": {                                     # exactly what tela received
+            "serve_args": _profile_flags(prof),
+            "render_request": req,
+            "render_command": render_command(plan, s) if job.get("engine") == "render" else None,
+            "settings": {k: s.get(k) for k in ("spark", "vram_budget", "text_encoder", "crf", "extra_args")},
+        },
+        "result": job.get("result") or {},          # tela timings: wall_ms, dit_ms, decode_ms, width, height…
+    }
+    dst = out.with_name(out.stem + ".meta.json")
+    save_json(dst, meta)
+    return dst
 
 
 def command_preview(cmd: list[str]) -> str:
