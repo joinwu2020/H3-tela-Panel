@@ -1,0 +1,4 @@
+tkinterdnd2>=0.4
+numpy
+pillow
+requests
