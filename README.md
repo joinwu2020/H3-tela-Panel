@@ -138,4 +138,4 @@ def build(parent, app):    # parent 是分頁 Frame；app 有 settings、t()、q
 
 ## 說明
 
-- 預設參數（Turbo 8 步 sigma、Pika 6 步、比例與 17k+5 幀規則）沿用 FX-FeiHou《H3-tela Studio》的設定。
+- 核心工具 tela 請由 https://github.com/sfumato-ai/tela/releases 下載
