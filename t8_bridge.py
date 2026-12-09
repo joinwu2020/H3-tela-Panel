@@ -1,0 +1,303 @@
+# -*- coding: utf-8 -*-
+"""Prompt enhancement through the T8 ComfyUI node (comfyui-minimax-h3-prompt-enhancer-T8), without ComfyUI.
+
+Same approach as T8 Prompt Studio's t8_boot.py: install tiny ComfyUI stand-ins, then import the node's
+modules from its folder and call MiniMaxH3PromptEnhancer / MiniMaxH3ImagePromptEnhancer directly.
+The node code is read from your node folder at run time (never copied), so `git pull` there updates it.
+
+LLM source (Settings → 提示詞優化):
+  api   : any OpenAI-compatible URL (LM Studio, llama-server, llama_on_demand, NVIDIA…)
+  local : the node's own local GGUF mode (it starts llama-server itself and unloads it after the run)
+"""
+from __future__ import annotations
+
+import importlib
+import inspect
+import os
+import sys
+import threading
+import types
+from pathlib import Path
+from typing import Any
+
+NODE_NAME = "comfyui-minimax-h3-prompt-enhancer-T8"
+PKG = "t8node"
+_LOCK = threading.Lock()          # the node's local GGUF runtime is single-instance
+_MODS: dict[str, Any] = {}
+_BOOTED: dict[str, str] = {}
+_CUR: dict[str, Any] = {}         # settings of the current call (read by the runtime patch)
+
+
+class T8Error(RuntimeError):
+    pass
+
+
+# ---------------------------------------------------------------- locate the node
+
+def find_node_dir(s: dict) -> str:
+    if s.get("t8_node_dir") and (Path(s["t8_node_dir"]) / "nodes.py").is_file():
+        return s["t8_node_dir"]
+    cands = []
+    md = s.get("models_dir")
+    if md:
+        cands.append(Path(md).parent / "custom_nodes" / NODE_NAME)              # ComfyUI/models → ComfyUI/custom_nodes
+    home = Path.home()
+    cands += [home / "Documents" / "comfy" / "ComfyUI" / "custom_nodes" / NODE_NAME,
+              home / "Documents" / "ComfyUI" / "custom_nodes" / NODE_NAME]
+    return next((str(c) for c in cands if (c / "nodes.py").is_file()), "")
+
+
+# ---------------------------------------------------------------- ComfyUI stand-ins (from T8 Prompt Studio)
+
+class _Descriptor:
+    def __init__(self, identifier=None, display_name=None, **kwargs):
+        self.id, self.display_name, self.kwargs = identifier, display_name, kwargs
+
+
+class _TypeFactory:
+    @classmethod
+    def Input(cls, identifier=None, display_name=None, **kwargs):
+        return _Descriptor(identifier, display_name, **kwargs)
+
+    @classmethod
+    def Output(cls, display_name=None, **kwargs):
+        return _Descriptor(None, display_name, **kwargs)
+
+
+def _io_type(name):
+    return type(name, (), {"Input": _TypeFactory.Input, "Output": _TypeFactory.Output})
+
+
+class _NodeOutput(tuple):
+    def __new__(cls, *values, ui=None, **kwargs):
+        obj = tuple.__new__(cls, values)
+        obj.ui = ui or {}
+        return obj
+
+
+class _IOMeta(type):
+    def __getattr__(cls, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        t = _io_type(name)
+        setattr(cls, name, t)
+        return t
+
+
+class _IO(metaclass=_IOMeta):
+    ComfyNode = object
+    NodeOutput = _NodeOutput
+    Schema = staticmethod(lambda **kwargs: types.SimpleNamespace(**kwargs))
+    Custom = staticmethod(lambda *_a, **_k: _io_type("CustomType"))
+    Autogrow = type("Autogrow", (), {"Input": _TypeFactory.Input,
+                                     "TemplatePrefix": staticmethod(lambda **kw: kw),
+                                     "TemplateNames": staticmethod(lambda **kw: kw)})
+    Hidden = types.SimpleNamespace(unique_id="unique_id", prompt="prompt", extra_pnginfo="extra_pnginfo")
+
+
+def _install_stubs(node_dir: Path, models_dir: Path) -> None:
+    comfy_api = types.ModuleType("comfy_api")
+    latest = types.ModuleType("comfy_api.latest")
+    latest.io, latest.ComfyExtension, latest.VideoFromFile = _IO, object, None
+    comfy_api.latest = latest
+    sys.modules.setdefault("comfy_api", comfy_api)
+    sys.modules.setdefault("comfy_api.latest", latest)
+
+    comfy = types.ModuleType("comfy")
+    mm = types.ModuleType("comfy.model_management")
+    mm.throw_exception_if_processing_interrupted = lambda: None
+    mm.get_free_memory = lambda *a, **k: 1 << 40
+    mm.unload_all_models = lambda *a, **k: None
+    mm.soft_empty_cache = lambda *a, **k: None
+    mm.interrupt_processing = False
+    comfy.model_management = mm
+    sys.modules.setdefault("comfy", comfy)
+    sys.modules.setdefault("comfy.model_management", mm)
+
+    fp = types.ModuleType("folder_paths")
+    fp.models_dir = str(models_dir)
+    fp.folder_names_and_paths = {}
+    fp.supported_pt_extensions = {".gguf", ".safetensors"}
+
+    def get_folder_paths(name):
+        entry = fp.folder_names_and_paths.get(name)
+        return list(entry[0]) if entry else [str(Path(fp.models_dir) / name)]
+
+    fp.get_folder_paths = get_folder_paths
+    fp.get_filename_list = lambda name: sorted(
+        p.name for d in get_folder_paths(name) if Path(d).is_dir() for p in Path(d).iterdir() if p.is_file())
+    fp.get_full_path = lambda name, fn: next(
+        (str(Path(d) / fn) for d in get_folder_paths(name) if (Path(d) / fn).is_file()), None)
+    fp.get_output_directory = lambda: str(node_dir / "output")
+    fp.get_temp_directory = lambda: str(node_dir / "temp")
+    fp.get_user_directory = lambda: str(node_dir / "user")
+    sys.modules.setdefault("folder_paths", fp)
+
+    server = types.ModuleType("server")
+    server.PromptServer = types.SimpleNamespace(instance=None)
+    sys.modules.setdefault("server", server)
+
+
+def _boot(s: dict) -> dict[str, Any]:
+    node_dir = find_node_dir(s)
+    if not node_dir:
+        raise T8Error("t8_not_found")
+    if _BOOTED.get("dir") == node_dir:
+        return _MODS
+    if _BOOTED:
+        raise T8Error("t8_restart")              # node folder changed after loading: needs a restart
+    nd = Path(node_dir)
+    _install_stubs(nd, Path(s.get("models_dir") or nd))
+    pkg = types.ModuleType(PKG)
+    pkg.__path__, pkg.__file__ = [str(nd)], str(nd / "__init__.py")
+    sys.modules[PKG] = pkg
+    load = lambda name: importlib.import_module(f"{PKG}.{name}")  # noqa: E731
+    _MODS["h3"] = load("nodes")
+    try:
+        _MODS["h3i"] = load("h3_image")
+        _MODS["h3i_c"] = load("h3_image_contract")
+    except Exception:  # noqa: BLE001 - node older than 1.41
+        _MODS["h3i"] = _MODS["h3i_c"] = None
+    _patch_local_runtime(load, s)
+    _BOOTED["dir"] = node_dir
+    return _MODS
+
+
+def _patch_local_runtime(load, s: dict) -> None:
+    """Let the node's local GGUF mode use the llama-server chosen in Settings (as T8 Prompt Studio does)."""
+    try:
+        rt = load("local_qwen_standalone_runtime")
+    except Exception:  # noqa: BLE001
+        return
+    orig = rt.available_runtime_specs
+
+    def with_custom():
+        specs, warnings = orig()
+        p = str(_CUR.get("t8_llama_server") or "").strip().strip('"')
+        if p:
+            exe = Path(p)
+            if exe.is_dir():
+                exe = next((exe / n for n in ("llama-server.exe", "llama-server") if (exe / n).is_file()), exe)
+            if exe.is_file():
+                custom = rt.RuntimeSpec(executable=exe.resolve(), library_dirs=(exe.resolve().parent,),
+                                        backend="llama.cpp (H3 Panel)", source="H3 Panel")
+                specs = [custom, *[x for x in specs if getattr(x, "executable", None) != custom.executable]]
+            else:
+                warnings = [*warnings, f"llama-server not found: {exe}"]
+        return specs, warnings
+
+    def no_python_runtime():
+        # llama-cpp-python is often half-installed (missing llama.dll) and its import raises RuntimeError,
+        # which the node does not catch. H3 Panel always uses llama-server instead.
+        raise rt.LocalQwenRuntimeError("llama-cpp-python fallback disabled by H3 Panel; set llama-server in Settings.")
+
+    rt.load_python_runtime_spec = no_python_runtime
+    rt.available_runtime_specs = with_custom
+
+
+def _llama_server_ok(s: dict) -> bool:
+    import shutil
+    p = str(s.get("t8_llama_server") or "").strip().strip('"')
+    if p:
+        exe = Path(p)
+        return exe.is_file() or any((exe / n).is_file() for n in ("llama-server.exe", "llama-server"))
+    return bool(shutil.which("llama-server"))
+
+
+# ---------------------------------------------------------------- inputs
+
+def _image(path: str):
+    import numpy as np
+    from PIL import Image
+    with Image.open(path) as im:
+        return np.asarray(im.convert("RGB"), dtype=np.float32) / 255.0
+
+
+def _refs(paths: list[str], limit: int):
+    arrs = [_image(p) for p in paths[:limit] if p and Path(p).is_file()]
+    return {f"reference_image_{i}": a for i, a in enumerate(arrs)} or None
+
+
+def _provider(s: dict, mods: dict) -> dict[str, Any]:
+    h3 = mods["h3"]
+    if s.get("t8_source") == "local":
+        if not s.get("t8_local_model"):
+            raise T8Error("t8_no_gguf")
+        if not _llama_server_ok(s):
+            raise T8Error("t8_no_llama_server")
+        kw = {"api_mode": getattr(h3, "LOCAL_QWEN_API_MODE", "本地 GGUF（llama.cpp / Qwen，离线）"),
+              "local_model": s["t8_local_model"]}            # node default unloads llama-server after the run
+        if s.get("t8_local_mmproj"):
+            kw["local_mmproj"] = s["t8_local_mmproj"]
+        return kw
+    base = str(s.get("t8_api_base") or "").strip()
+    if not base:
+        raise T8Error("t8_no_api")
+    return {"api_mode": h3.OPENAI_API_MODE, "openai_base_url": base, "custom_model": s.get("t8_api_model") or "",
+            "api_key": s.get("t8_api_key") or "sk-local"}     # T8 refuses an empty key; local servers ignore it
+
+
+def _call(fn, **kw):
+    """Pass only the arguments this node version knows (node updates may rename or drop some)."""
+    params = inspect.signature(fn).parameters
+    if not any(p.kind is p.VAR_KEYWORD for p in params.values()):
+        kw = {k: v for k, v in kw.items() if k in params}
+    return fn(**kw)
+
+
+# ---------------------------------------------------------------- public API
+
+VIDEO_TASK = {"t2v": "T2VA", "ref": "Ref2VA"}
+
+
+def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
+    """mode = img / t2v / fl / ref (the H3 Panel tabs). Returns the enhanced prompt text."""
+    brief = str(values.get("prompt") or "").strip()
+    if not brief:
+        raise T8Error("err_prompt")
+    with _LOCK:
+        _CUR.clear()
+        _CUR.update(s)
+        mods = _boot(s)
+        prov = _provider(s, mods)
+        lang = s.get("t8_language") or "中文"
+        seed = int(s.get("t8_seed") or 0)
+        if mode == "img":
+            h3i, c = mods["h3i"], mods["h3i_c"]
+            if h3i is None:
+                raise T8Error("t8_no_image")
+            pics = values.get("pics") or []
+            out = _call(h3i.MiniMaxH3ImagePromptEnhancer.execute, prompt=brief,
+                        task_type=c.EDIT if pics else c.T2I, aspect_ratio=values.get("ratio") or "auto",
+                        reference_images=_refs(pics, int(getattr(h3i, "MAX_IMAGES", 16))) if pics else None,
+                        target_words=0, max_corrections=1, seed=seed, **prov)
+            return str(tuple(out)[0]).strip()
+        h3 = mods["h3"]
+        labels = h3.TASK_TYPE_LABELS
+        if mode == "fl":
+            key = "FL2VA" if values.get("first") and values.get("last") else ("L2VA" if values.get("last") else "I2VA")
+        else:
+            key = VIDEO_TASK.get(mode, "T2VA")
+        kw = dict(prompt=brief, task_type=labels.get(key, key), duration_seconds=max(1, round(float(values.get("seconds") or 5))),
+                  rewrite_mode=s.get("t8_rewrite") or "balanced", description_word_target=0, output_language=lang, seed=seed)
+        if mode == "fl":
+            if values.get("first"):
+                kw["first_frame"] = _image(values["first"])
+            if values.get("last"):
+                kw["last_frame"] = _image(values["last"])
+        if mode == "ref":
+            kw["reference_images"] = _refs(values.get("pics") or [], 9)
+            if values.get("video"):
+                kw["reference_context"] = "<Video 1> 是動作參考影片 / motion reference video."
+        out = _call(h3.MiniMaxH3PromptEnhancer.execute, **kw, **prov)
+        return str(tuple(out)[0]).strip()
+
+
+def node_info(s: dict) -> str:
+    try:
+        mods = _boot(s)
+    except T8Error as e:
+        return str(e)
+    h3 = mods["h3"]
+    ver = getattr(h3, "NODE_VERSION", "") or getattr(h3, "__version__", "")
+    return f"T8: {_BOOTED['dir']} {ver}  (H3 Image: {'OK' if mods['h3i'] else '—'})"

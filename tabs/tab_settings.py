@@ -147,9 +147,7 @@ class SettingsTab(ttk.Frame):
                  self.t("found_models", ck=len(m["checkpoints"]), lo=len(m["loras"])),
                  f"tkinterdnd2: {'OK' if widgets.HAS_DND else self.t('no_dnd')}"]
         try:
-            r = subprocess.run([exe, "doctor"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=60, creationflags=core.NOWIN)
-            lines += ["", "tela doctor:", (r.stdout or r.stderr)[-3000:]]
+            lines += ["", "tela doctor:", core.run_tela([exe, "doctor"])[-3000:]]
         except Exception as e:  # noqa: BLE001
             lines += ["", f"tela doctor: {e}"]
         self.app.show_text(self.t("check_env"), "\n".join(lines))

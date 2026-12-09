@@ -16,6 +16,7 @@ TABS_DIR = core.ROOT / "tabs"
 
 class App:
     def __init__(self) -> None:
+        core.ensure_utf8_console()          # before any tela process starts
         self.settings = core.Settings()
         self.t = core.I18n(self.settings.get("language") or "zh-TW")
         self.root = widgets.make_root()

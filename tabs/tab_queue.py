@@ -77,7 +77,8 @@ class QueueTab(ttk.Frame):
             self.render_engine()
             return
         if kind == "started":
-            self.log.delete("1.0", "end")
+            if int(self.log.index("end-1c").split(".")[0]) > 1:
+                self.log.insert("end", "\n" + "─" * 60 + "\n")
             if job.get("engine") == "serve":
                 r = job["plan"]["req"]
                 head = f"POST /render  seed={r['seed']}  size={r.get('size', 'auto')}  frames={r.get('frames')}  → {Path(job['out']).name}"
@@ -170,7 +171,11 @@ class QueueTab(ttk.Frame):
     def error_sel(self):
         r = (self._sel() or [None])[0]
         if r:
-            self.app.show_text(self.t("show_error"), r.get("error") or "—")
+            err = r.get("error") or ""
+            head, _, rest = err.partition("\n")
+            if head in self.t.base:                       # translate keys like err_serve_exit / cancelled
+                head = self.t(head)
+            self.app.show_text(self.t("show_error"), (head + ("\n" + rest if rest else "")) or "—")
 
     def delete_sel(self):
         idx = sorted((int(i) for i in self.h.selection()), reverse=True)

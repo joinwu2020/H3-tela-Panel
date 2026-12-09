@@ -25,6 +25,58 @@ PLUGINS = ROOT / "plugins"
 SETTINGS_FILE = DATA / "settings.json"
 HISTORY_FILE = DATA / "history.json"
 NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+TELA_FLAGS = NOWIN               # creation flags for tela itself; becomes 0 once a hidden UTF-8 console exists
+
+
+def ensure_utf8_console() -> None:
+    """tela prints UTF-8 only when its console is UTF-8. With CREATE_NO_WINDOW it gets a fresh console in the
+    system code page (Big5 on zh-TW Windows) and fails with "No mapping for the Unicode character exists in the
+    target multi-byte code page". So H3 Panel owns one hidden console set to UTF-8 and lets tela inherit it."""
+    global TELA_FLAGS
+    if os.name != "nt":
+        return
+    try:
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        if not k32.GetConsoleWindow():
+            if k32.AllocConsole():
+                hwnd = k32.GetConsoleWindow()
+                if hwnd:
+                    ctypes.windll.user32.ShowWindow(hwnd, 0)        # SW_HIDE
+        if k32.GetConsoleWindow():
+            k32.SetConsoleOutputCP(65001)
+            k32.SetConsoleCP(65001)
+            TELA_FLAGS = 0                                        # inherit the hidden UTF-8 console
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def tela_env() -> dict:
+    return dict(os.environ, NO_COLOR="1", PYTHONIOENCODING="utf-8")
+
+
+CODEPAGE_ERR = "No mapping for the Unicode character"
+
+
+def run_tela(args: list[str], timeout: int = 60) -> str:
+    """Run a short tela command (doctor…) and return its text output."""
+    text = _run_tela_once(args, timeout)
+    if CODEPAGE_ERR in text and os.name == "nt":
+        # fallback: let cmd switch its console to UTF-8 first (safe here: doctor args have no special characters)
+        text = _run_tela_once(["cmd", "/d", "/c", "chcp", "65001", ">nul", "&&", *args], timeout)
+    return text
+
+
+def _run_tela_once(args: list[str], timeout: int) -> str:
+    r = subprocess.run(args, capture_output=True, timeout=timeout, creationflags=TELA_FLAGS, env=tela_env(),
+                       stdin=subprocess.DEVNULL)
+    out = (r.stdout or b"") + (r.stderr or b"")
+    for enc in ("utf-8", "cp950", "mbcs" if os.name == "nt" else "latin-1"):
+        try:
+            return out.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return out.decode("utf-8", "replace")
 
 DEFAULT_SETTINGS: dict[str, Any] = {
     "language": "zh-TW",
@@ -224,7 +276,8 @@ def default_values(mode: str) -> dict[str, Any]:
 def tela_exe(s: Settings) -> str:
     if s.get("tela_exe") and Path(s["tela_exe"]).is_file():
         return s["tela_exe"]
-    for c in (ROOT / "bin" / "tela.exe", ROOT.parent / "bin" / "tela.exe", ROOT / "tela.exe"):
+    for c in (ROOT / "tela" / "bin" / "tela.exe", ROOT / "bin" / "tela.exe", ROOT.parent / "bin" / "tela.exe",
+              ROOT / "tela.exe", ROOT / "tela" / "tela.exe"):
         if c.is_file():
             return str(c)
     return shutil.which("tela") or "tela"
@@ -240,9 +293,7 @@ def detect_models_dir(s: Settings) -> str:
     if env and _is_models(Path(env)):
         return env
     try:
-        r = subprocess.run([tela_exe(s), "doctor"], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, creationflags=NOWIN)
-        m = re.search(r"^\s*models\s+(.+?)\s+\[", r.stdout or "", re.M)
+        m = re.search(r"^\s*models\s+(.+?)\s+\[", run_tela([tela_exe(s), "doctor"]), re.M)
         if m and _is_models(Path(m.group(1).strip())):
             return m.group(1).strip()
     except Exception:  # noqa: BLE001
@@ -511,6 +562,26 @@ def build_command(mode, v, s, out_path, seed) -> list[str]:
 
 # ---------------------------------------------------------------- tela serve (models stay loaded between jobs)
 
+_SERVE_HELP: dict[str, str] = {}
+
+
+def serve_supports(exe: str, flag: str) -> bool:
+    """Does this tela.exe's `serve --help` mention flag? (cached per exe + mtime)"""
+    try:
+        key = f"{exe}|{Path(exe).stat().st_mtime}"
+    except OSError:
+        key = exe
+    if key not in _SERVE_HELP:
+        try:
+            _SERVE_HELP[key] = run_tela([exe, "serve", "--help"], timeout=30)
+        except Exception:  # noqa: BLE001
+            _SERVE_HELP[key] = ""
+    return flag in _SERVE_HELP[key]
+
+
+LEGACY_FLAG = "--allow-legacy-render"
+
+
 def _free_port(pref: int) -> int:
     import socket
     for port in (pref, 0):
@@ -546,6 +617,17 @@ class TelaServe:
         self.port = 0
         self.lock = threading.RLock()
         self.last_used = time.time()
+        from collections import deque
+        self.tail: deque = deque(maxlen=80)
+        self.exit_code: int | None = None
+        self.force_legacy = False          # set when /render answered "legacy POST /render is disabled"
+
+    def _log(self, line: str) -> None:
+        self.tail.append(line)
+        self.log(line)
+
+    def tail_text(self, n: int = 20) -> str:
+        return "\n".join(list(self.tail)[-n:])
 
     @property
     def url(self) -> str:
@@ -569,46 +651,80 @@ class TelaServe:
                 return
             self.stop()
             self.port = _free_port(int(self.s.get("tela_port") or 8765))
-            cmd = [tela_exe(self.s), "serve", *_profile_flags(profile), "--preview", "off",
-                   "--listen", f"127.0.0.1:{self.port}"]
+            exe = tela_exe(self.s)
+            cmd = [exe, "serve", *_profile_flags(profile), "--preview", "off", "--listen", f"127.0.0.1:{self.port}"]
+            # tela 0.5.18+ disables the POST /render endpoint unless asked; older versions do not know the flag
+            if self.force_legacy or serve_supports(exe, LEGACY_FLAG):
+                cmd.append(LEGACY_FLAG)
             self.log("$ " + command_preview(cmd))
             exe = Path(cmd[0])
             self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                         creationflags=NOWIN, cwd=str(exe.parent) if exe.is_file() else None,
-                                         env=dict(os.environ, NO_COLOR="1"))
+                                         creationflags=TELA_FLAGS, cwd=str(exe.parent) if exe.is_file() else None,
+                                         env=tela_env())
             self.profile = profile
-            threading.Thread(target=_read_lines, args=(self.proc.stdout, self.log), daemon=True).start()
+            self.tail.clear()
+            self.exit_code = None
+            threading.Thread(target=_read_lines, args=(self.proc.stdout, self._log), daemon=True).start()
         t0 = time.time()
         while time.time() - t0 < 900:
             if cancelled():
                 self.stop()
                 raise JobError("cancelled")
             if not self.alive():
+                self.exit_code = self.proc.poll() if self.proc else None
                 self.profile = None
-                raise JobError("err_serve_exit")
+                time.sleep(0.5)                       # let the reader catch the last lines
+                raise JobError(f"err_serve_exit\n(exit {self.exit_code})\n{self.tail_text()}")
             if self.health().get("ready"):
                 return
             time.sleep(1)
         self.stop()
         raise JobError("err_serve_timeout")
 
-    def render(self, req: dict) -> dict:
+    def render(self, req: dict, cancelled: Callable[[], bool] = lambda: False) -> dict:
+        """POST /render. Watches the serve process meanwhile: if tela exits mid-render, report its exit code
+        and last output instead of waiting forever; prints a heartbeat so a silent render is visibly alive."""
         import urllib.error
         import urllib.request
         data = json.dumps(req, ensure_ascii=False).encode("utf-8")
         rq = urllib.request.Request(self.url + "/render", data=data, method="POST",
                                     headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(rq, timeout=None) as r:
-                res = json.loads(r.read().decode("utf-8"))
-        except urllib.error.HTTPError as e:
+        box: dict[str, Any] = {}
+
+        def post():
             try:
-                res = json.loads(e.read().decode("utf-8"))
-            except Exception:  # noqa: BLE001
-                res = {"ok": False, "error": f"HTTP {e.code}"}
-        except Exception as e:  # noqa: BLE001 - e.g. serve killed while rendering
-            res = {"ok": False, "error": str(e)}
+                with urllib.request.urlopen(rq, timeout=None) as r:
+                    raw = r.read().decode("utf-8", "replace")
+                box["res"] = json.loads(raw) if raw.strip() else {"ok": False, "error": "empty response"}
+            except urllib.error.HTTPError as e:
+                raw = e.read().decode("utf-8", "replace")
+                try:
+                    box["res"] = json.loads(raw)
+                except Exception:  # noqa: BLE001
+                    box["res"] = {"ok": False, "error": f"HTTP {e.code} {raw[:500]}"}
+            except Exception as e:  # noqa: BLE001
+                box["res"] = {"ok": False, "error": f"{type(e).__name__}: {e}"}
+
+        th = threading.Thread(target=post, daemon=True)
+        th.start()
+        t0, last_beat, proc = time.time(), time.time(), self.proc
+        while th.is_alive():
+            th.join(1.0)
+            if cancelled():
+                break
+            if proc is not None and proc.poll() is not None:
+                self.exit_code = proc.returncode
+                th.join(2.0)
+                time.sleep(0.5)
+                box["res"] = {"ok": False, "error": f"tela serve exited during render (exit {proc.returncode})"}
+                break
+            if time.time() - last_beat >= 15:
+                last_beat = time.time()
+                self._log(f"… rendering {int(time.time() - t0)} s (tela serve alive)")
         self.last_used = time.time()
+        res = box.get("res") or {"ok": False, "error": "cancelled" if cancelled() else "no response"}
+        if not res.get("ok"):
+            res["tail"] = self.tail_text()
         return res
 
     def free_vram(self) -> dict:
@@ -755,9 +871,21 @@ class Queue:
         self.serve.ensure(job["plan"]["profile"], lambda: bool(job.get("cancel")))
         job["stage"] = "rendering"
         self.on_event("stage", job)
-        res = self.serve.render(job["plan"]["req"])
+        res = self.serve.render(job["plan"]["req"], lambda: bool(job.get("cancel")))
+        if not res.get("ok") and "allow-legacy-render" in json.dumps(res) and not self.serve.force_legacy:
+            # this tela needs --allow-legacy-render but its --help did not say so: restart serve with it, retry once
+            self.on_event("log", {"id": job["id"], "line": "— tela needs --allow-legacy-render, restarting serve —"})
+            self.serve.force_legacy = True
+            self.serve.stop()
+            job["stage"] = "loading"
+            self.on_event("stage", job)
+            self.serve.ensure(job["plan"]["profile"], lambda: bool(job.get("cancel")))
+            job["stage"] = "rendering"
+            self.on_event("stage", job)
+            res = self.serve.render(job["plan"]["req"], lambda: bool(job.get("cancel")))
         if not res.get("ok") and not job.get("cancel"):
-            job["error"] = str(res.get("error") or res)
+            msg = str(res.get("error") or "") or json.dumps({k: v for k, v in res.items() if k != "tail"}, ensure_ascii=False)
+            job["error"] = msg + ("\n\n--- tela ---\n" + res["tail"] if res.get("tail") else "")
 
     def _run_cli(self, job: dict) -> None:
         tail: list[str] = []
@@ -770,7 +898,8 @@ class Queue:
         job["stage"] = "rendering"
         self.on_event("stage", job)
         exe = Path(job["cmd"][0])
-        self.proc = subprocess.Popen(job["cmd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=NOWIN,
+        self.proc = subprocess.Popen(job["cmd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
+                                     stdin=subprocess.DEVNULL, env=tela_env(),
                                      cwd=str(exe.parent) if exe.is_file() else None)
         _read_lines(self.proc.stdout, emit)
         rc = self.proc.wait()
@@ -814,7 +943,9 @@ class Queue:
             job["elapsed"] = round(time.time() - job["started"], 1)
             with self.cond:
                 self.current = None
-            if job["status"] != "cancelled":
+            if job["status"] == "cancelled" and not job.get("error"):
+                job["error"] = "cancelled\n\n--- tela ---\n" + self.serve.tail_text() if job.get("engine") == "serve" else "cancelled"
+            if True:
                 rec = {k: job.get(k) for k in ("id", "mode", "values", "seed", "out", "status", "error", "created",
                                                "elapsed", "engine")}
                 self.history.insert(0, rec)
