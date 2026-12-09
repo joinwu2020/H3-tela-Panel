@@ -622,10 +622,14 @@ class TelaServe:
         from collections import deque
         self.tail: deque = deque(maxlen=80)
         self.exit_code: int | None = None
-        self.force_legacy = False          # set when /render answered "legacy POST /render is disabled"
+        self.force_legacy = False
+        self.version = ""                  # read from serve's own startup banner          # set when /render answered "legacy POST /render is disabled"
 
     def _log(self, line: str) -> None:
         self.tail.append(line)
+        m = re.search(r"\btela\b.*?\bv(\d+\.\d+\.\d+)", line)      # ". : = +### sfumato - tela v0.5.18 ready in 17.5 s"
+        if m:
+            self.version = m.group(1)
         self.log(line)
 
     def tail_text(self, n: int = 20) -> str:
@@ -962,12 +966,17 @@ class Queue:
 
 
 def _tela_version(exe: str) -> str:
+    """tela has no --version; `tela doctor` prints "sfumato - tela doctor  v0.5.18". Cached per exe + mtime."""
     try:
         key = f"{exe}|{Path(exe).stat().st_mtime}"
     except OSError:
         key = exe
     if key not in _VERSION:
-        m = re.search(r"v(\d+\.\d+\.\d+)", run_tela([exe, "--version"], timeout=15) or "")
+        try:
+            text = run_tela([exe, "doctor"], timeout=60)
+        except Exception:  # noqa: BLE001
+            text = ""
+        m = re.search(r"\btela\b.*?\bv(\d+\.\d+\.\d+)", text)
         _VERSION[key] = m.group(1) if m else ""
     return _VERSION[key]
 
@@ -989,7 +998,8 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
         "mode": job["mode"],
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "app": "H3 Panel",
-        "tela_version": _tela_version(tela_exe(s)),
+        "tela_version": (serve.version if serve is not None and job.get("engine") == "serve" and serve.version
+                         else _tela_version(tela_exe(s))),
         "engine": job.get("engine"),
         "elapsed_s": round(time.time() - job.get("started", time.time()), 1),
         "checkpoint": Path(v.get("checkpoint") or prof["checkpoint"]).name,

@@ -1,0 +1,519 @@
+# -*- coding: utf-8 -*-
+"""Tela 影片模型標籤工具：讀取同名 .meta.json，把 checkpoint / LoRA 名稱燒到影片左上角。
+
+需求：Python 3.9+、ffmpeg / ffprobe（在 PATH，或放在本檔同資料夾）
+執行：python tela_model_tag.py
+"""
+from __future__ import annotations
+
+import json
+import os
+import queue
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import tkinter as tk
+from pathlib import Path
+from tkinter import colorchooser, filedialog, messagebox, ttk
+
+HERE = Path(__file__).resolve().parent
+SETTINGS_FILE = HERE / "tela_model_tag_settings.json"
+VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
+FONT_CANDIDATES = [
+    r"C:\Windows\Fonts\msjhbd.ttc", r"C:\Windows\Fonts\msjh.ttc",
+    r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf",
+    "/System/Library/Fonts/PingFang.ttc", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+]
+NOWIN = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+
+
+def find_tool(name: str) -> str:
+    for cand in (HERE / f"{name}.exe", HERE / name, HERE / "bin" / f"{name}.exe"):
+        if cand.is_file():
+            return str(cand)
+    return shutil.which(name) or name
+
+
+FFMPEG, FFPROBE = find_tool("ffmpeg"), find_tool("ffprobe")
+
+
+def strip_ext(name: str) -> str:
+    name = Path(str(name).replace("\\", "/")).name
+    for ext in (".safetensors", ".gguf", ".ckpt", ".pt", ".bin"):
+        if name.lower().endswith(ext):
+            return name[: -len(ext)]
+    return name
+
+
+def meta_for(video: Path) -> Path | None:
+    for cand in (video.with_suffix(".meta.json"), video.with_name(video.stem + ".json")):
+        if cand.is_file():
+            return cand
+    return None
+
+
+def read_meta(video: Path) -> dict:
+    mp = meta_for(video)
+    if not mp:
+        return {}
+    try:
+        data = json.loads(mp.read_text(encoding="utf-8"))
+    except Exception:
+        return {}
+    p = data.get("params") or {}
+    # LoRAs: H3 Panel writes the full list in "loras"; Tela Studio only has lora / lora2
+    loras = []
+    for it in data.get("loras") or []:
+        if isinstance(it, dict) and it.get("file"):
+            loras.append((it["file"], it.get("strength")))
+        elif isinstance(it, (list, tuple)) and it:
+            loras.append((it[0], it[1] if len(it) > 1 else None))
+    if not loras:
+        for name, st in ((data.get("lora") or p.get("lora"), p.get("lora_strength")),
+                         (data.get("lora2") or p.get("lora2"), p.get("lora2_strength"))):
+            if name:
+                loras.append((name, st))
+    seed = data.get("seed", p.get("seed"))
+    try:
+        seed = int(seed)
+    except (TypeError, ValueError):
+        seed = None
+    # generation time: H3 Panel elapsed_s (whole job) → tela wall_ms → Tela Studio has none
+    gen = data.get("elapsed_s")
+    if gen is None and isinstance(data.get("result"), dict) and data["result"].get("wall_ms"):
+        gen = data["result"]["wall_ms"] / 1000
+    return {
+        "checkpoint": data.get("checkpoint") or p.get("checkpoint") or "",
+        "loras": loras,
+        "seed": seed if seed is not None and seed >= 0 else None,       # -1 = random, real value unknown
+        "gen_seconds": float(gen) if gen is not None else None,
+        "video_seconds": data.get("seconds") or p.get("seconds"),
+        "tela_version": str(data.get("tela_version") or "").strip(),
+    }
+
+
+def probe(video: Path) -> tuple[int, int, float]:
+    out = subprocess.run([FFPROBE, "-v", "error", "-select_streams", "v:0", "-show_entries",
+                          "stream=width,height:format=duration", "-of", "json", str(video)],
+                         capture_output=True, text=True, creationflags=NOWIN)
+    d = json.loads(out.stdout or "{}")
+    s = (d.get("streams") or [{}])[0]
+    return int(s.get("width", 0)), int(s.get("height", 0)), float((d.get("format") or {}).get("duration", 0) or 0)
+
+
+def ff_path(p: str) -> str:
+    """Escape a path for use inside an ffmpeg filter option value."""
+    return p.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+class App(tk.Tk):
+    def __init__(self) -> None:
+        super().__init__()
+        self.title("Tela 影片模型標籤")
+        self.geometry("1200x900")
+        self.files: list[Path] = []
+        self.preview_img = None
+        self.tmpdir = Path(tempfile.mkdtemp(prefix="tela_tag_"))
+        self._preview_job = None
+        self._ui: queue.Queue = queue.Queue()       # worker threads hand UI updates to the Tk thread
+        self.after(100, self._pump_ui)
+
+        self.v_font = tk.StringVar(value=next((f for f in FONT_CANDIDATES if Path(f).is_file()), ""))
+        self.v_size = tk.IntVar(value=24)
+        self.v_color = tk.StringVar(value="#FFFFFF")
+        self.v_x = tk.IntVar(value=16)
+        self.v_y = tk.IntVar(value=14)
+        self.v_box = tk.BooleanVar(value=True)
+        self.v_box_alpha = tk.DoubleVar(value=0.45)
+        self.v_border = tk.IntVar(value=2)
+        self.v_lh = tk.DoubleVar(value=1.25)
+        self.v_pos = tk.StringVar(value="左上")
+        self.v_strength = tk.BooleanVar(value=False)
+        self.v_show_ckpt = tk.BooleanVar(value=True)
+        self.v_show_lora = tk.BooleanVar(value=True)
+        self.v_show_lora2 = tk.BooleanVar(value=True)          # kept for old settings files
+        self.v_show_seed = tk.BooleanVar(value=True)
+        self.v_show_time = tk.BooleanVar(value=True)
+        self.v_show_ver = tk.BooleanVar(value=True)
+        self.v_time = tk.DoubleVar(value=1.0)
+        self.v_encoder = tk.StringVar(value="libx264")
+        self.v_crf = tk.IntVar(value=16)
+        self.v_suffix = tk.StringVar(value="_tag")
+        self.v_outdir = tk.StringVar(value="")
+        self._build()
+        self.load_settings()
+        for v in (self.v_size, self.v_color, self.v_x, self.v_y, self.v_box, self.v_box_alpha, self.v_border, self.v_lh, self.v_pos,
+                  self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_font):
+            v.trace_add("write", lambda *_: self.on_option_change())
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    # ---------------- UI ----------------
+    def _build(self) -> None:
+        left = ttk.Frame(self, padding=8)
+        left.pack(side="left", fill="y")
+        right = ttk.Frame(self, padding=8)
+        right.pack(side="left", fill="both", expand=True)
+
+        bar = ttk.Frame(left)
+        bar.pack(fill="x")
+        ttk.Button(bar, text="加入影片", command=self.add_files).pack(side="left")
+        ttk.Button(bar, text="加入資料夾", command=self.add_folder).pack(side="left", padx=4)
+        ttk.Button(bar, text="移除選取", command=self.remove_selected).pack(side="left")
+        ttk.Button(bar, text="清空", command=self.clear_files).pack(side="left", padx=4)
+        self.lst = tk.Listbox(left, width=46, height=8, exportselection=False, selectmode="extended")
+        self.lst.pack(fill="x", pady=6)
+        self.lst.bind("<<ListboxSelect>>", lambda e: self.load_selected())
+        self.lst.bind("<Delete>", lambda e: self.remove_selected())
+
+        ttk.Label(left, text="標籤文字（每行一個，可手動修改；未改過會依 JSON 自動產生）").pack(anchor="w")
+        self.txt = tk.Text(left, width=46, height=5, font=("Consolas", 10))
+        self.txt.pack(fill="x")
+        self.txt.bind("<KeyRelease>", lambda e: self.schedule_preview())
+        row = ttk.Frame(left)
+        row.pack(fill="x", pady=2)
+        for text, var in (("主模型", self.v_show_ckpt), ("全部 LoRA", self.v_show_lora), ("顯示強度", self.v_strength),
+                          ("種子", self.v_show_seed), ("生成耗時", self.v_show_time), ("tela 版本", self.v_show_ver)):
+            ttk.Checkbutton(row, text=text, variable=var).pack(side="left")
+        ttk.Button(left, text="重新讀 JSON", command=self.reset_text).pack(anchor="e")
+
+        g = ttk.LabelFrame(left, text="樣式", padding=6)
+        g.pack(fill="x", pady=6)
+        prow = ttk.Frame(g)
+        prow.grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 4))
+        ttk.Label(prow, text="位置").pack(side="left")
+        for name in ("左上", "右上", "左下", "右下"):
+            ttk.Radiobutton(prow, text=name, value=name, variable=self.v_pos).pack(side="left", padx=4)
+        self._scale(g, "文字大小", self.v_size, 10, 96, 1)
+        self._scale(g, "X 邊距", self.v_x, 0, 300, 2)
+        self._scale(g, "Y 邊距", self.v_y, 0, 300, 3)
+        self._scale(g, "行距 (倍)", self.v_lh, 0.9, 2.5, 4, res=0.05)
+        self._scale(g, "外框粗細", self.v_border, 0, 8, 5)
+        self._scale(g, "底框透明度", self.v_box_alpha, 0.0, 1.0, 6, res=0.05)
+        ttk.Checkbutton(g, text="半透明底框", variable=self.v_box).grid(row=7, column=0, sticky="w")
+        cbtn = ttk.Frame(g)
+        cbtn.grid(row=7, column=1, sticky="e")
+        self.color_swatch = tk.Label(cbtn, width=3, bg=self.v_color.get())
+        self.color_swatch.pack(side="left")
+        ttk.Button(cbtn, text="文字顏色", command=self.pick_color).pack(side="left", padx=4)
+        ttk.Label(g, text="字型").grid(row=8, column=0, sticky="w")
+        frow = ttk.Frame(g)
+        frow.grid(row=8, column=1, sticky="ew")
+        ttk.Entry(frow, textvariable=self.v_font, width=26).pack(side="left", fill="x", expand=True)
+        ttk.Button(frow, text="…", width=3, command=self.pick_font).pack(side="left")
+
+        o = ttk.LabelFrame(left, text="輸出", padding=6)
+        o.pack(fill="x")
+        ttk.Label(o, text="編碼器").grid(row=0, column=0, sticky="w")
+        ttk.Combobox(o, textvariable=self.v_encoder, values=["libx264", "h264_nvenc", "hevc_nvenc", "libx265"],
+                     width=12, state="readonly").grid(row=0, column=1, sticky="w")
+        ttk.Label(o, text="CRF/CQ").grid(row=0, column=2, sticky="e")
+        ttk.Spinbox(o, from_=0, to=40, textvariable=self.v_crf, width=5).grid(row=0, column=3, sticky="w")
+        ttk.Label(o, text="檔名後綴").grid(row=1, column=0, sticky="w")
+        ttk.Entry(o, textvariable=self.v_suffix, width=12).grid(row=1, column=1, sticky="w")
+        ttk.Label(o, text="輸出資料夾（空白=原資料夾）").grid(row=2, column=0, columnspan=4, sticky="w")
+        orow = ttk.Frame(o)
+        orow.grid(row=3, column=0, columnspan=4, sticky="ew")
+        ttk.Entry(orow, textvariable=self.v_outdir, width=36).pack(side="left", fill="x", expand=True)
+        ttk.Button(orow, text="…", width=3, command=lambda: self.v_outdir.set(filedialog.askdirectory() or self.v_outdir.get())).pack(side="left")
+        brow = ttk.Frame(left)
+        brow.pack(fill="x", pady=8)
+        ttk.Button(brow, text="輸出選取影片", command=lambda: self.run_export(all_files=False)).pack(side="left")
+        ttk.Button(brow, text="全部批次輸出", command=lambda: self.run_export(all_files=True)).pack(side="left", padx=6)
+        self.prog = ttk.Progressbar(left, mode="determinate")
+        self.prog.pack(fill="x")
+        self.status = ttk.Label(left, text=f"ffmpeg: {FFMPEG}", wraplength=330, foreground="#666")
+        self.status.pack(anchor="w", pady=4)
+
+        top = ttk.Frame(right)
+        top.pack(fill="x")
+        ttk.Label(top, text="預覽時間 (秒)").pack(side="left")
+        self.time_scale = ttk.Scale(top, from_=0, to=10, variable=self.v_time, orient="horizontal",
+                                    command=lambda e: self.schedule_preview())
+        self.time_scale.pack(side="left", fill="x", expand=True, padx=6)
+        self.time_lbl = ttk.Label(top, text="1.0s", width=8)
+        self.time_lbl.pack(side="left")
+        self.canvas = tk.Label(right, bg="#222", text="加入 Tela 輸出影片（同資料夾需有 .meta.json）", fg="#aaa")
+        self.canvas.pack(fill="both", expand=True, pady=6)
+        self.canvas.bind("<Configure>", lambda e: self.schedule_preview())
+
+    def _pump_ui(self) -> None:
+        while True:
+            try:
+                fn = self._ui.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception:  # noqa: BLE001
+                pass
+        self.after(100, self._pump_ui)
+
+    def call_soon(self, fn) -> None:
+        self._ui.put(fn)
+
+    def _scale(self, parent, label, var, lo, hi, row, res=1):
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
+        f = ttk.Frame(parent)
+        f.grid(row=row, column=1, sticky="ew")
+        tk.Scale(f, from_=lo, to=hi, resolution=res, orient="horizontal", variable=var,
+                 showvalue=True, length=200, sliderlength=18, width=12).pack(side="left")
+
+    # ---------------- files ----------------
+    def add_paths(self, paths) -> None:
+        for p in paths:
+            p = Path(p)
+            if p.suffix.lower() in VIDEO_EXTS and p not in self.files and not p.stem.endswith(self.v_suffix.get() or "\0"):
+                self.files.append(p)
+                self.lst.insert("end", ("✓ " if meta_for(p) else "✗ ") + p.name)
+        if self.files and not self.lst.curselection():
+            self.lst.selection_set(0)
+            self.load_selected()
+
+    def add_files(self) -> None:
+        self.add_paths(filedialog.askopenfilenames(filetypes=[("影片", "*.mp4 *.mov *.mkv *.webm")]))
+
+    def add_folder(self) -> None:
+        d = filedialog.askdirectory()
+        if d:
+            self.add_paths(sorted(Path(d).iterdir()))
+
+    def remove_selected(self) -> None:
+        sel = list(self.lst.curselection())
+        if not sel:
+            return
+        for idx in reversed(sel):
+            self.lst.delete(idx)
+            del self.files[idx]
+        if self.files:
+            self.lst.selection_set(min(sel[0], len(self.files) - 1))
+            self.load_selected()
+        else:
+            self.preview_img = None
+            self.canvas.configure(image="", text="加入 Tela 輸出影片（同資料夾需有 .meta.json）")
+            self.txt.delete("1.0", "end")
+
+    def clear_files(self) -> None:
+        self.files.clear()
+        self.lst.delete(0, "end")
+        self.preview_img = None
+        self.canvas.configure(image="", text="加入 Tela 輸出影片（同資料夾需有 .meta.json）")
+        self.txt.delete("1.0", "end")
+
+    def current(self) -> Path | None:
+        sel = self.lst.curselection()
+        return self.files[sel[0]] if sel else None
+
+    def load_selected(self) -> None:
+        v = self.current()
+        if not v:
+            return
+        try:
+            _, _, dur = probe(v)
+        except Exception:
+            dur = 10
+        self.duration = max(dur, 0.1)
+        self.time_scale.configure(to=max(dur - 0.05, 0.1))
+        self.v_time.set(min(self.v_time.get(), self.duration - 0.05))
+        self.reset_text()
+
+    # ---------------- text ----------------
+    def build_lines(self, video: Path) -> list[str]:
+        m = read_meta(video)
+        lines = []
+        def fmt(name, strength):
+            s = strip_ext(name)
+            if self.v_strength.get() and strength is not None:
+                s += f" ×{strength:g}"
+            return s
+        if self.v_show_ckpt.get() and m.get("checkpoint"):
+            lines.append(strip_ext(m["checkpoint"]))
+        if self.v_show_lora.get():
+            lines += [fmt(name, st) for name, st in m.get("loras", [])]
+        info = []
+        if self.v_show_seed.get() and m.get("seed") is not None:
+            info.append(f"seed {m['seed']}")
+        if self.v_show_time.get() and m.get("gen_seconds") is not None:
+            info.append(f"生成 {m['gen_seconds']:.1f} s")
+        if self.v_show_ver.get() and m.get("tela_version"):
+            info.append(f"tela v{m['tela_version']}")
+        if info:
+            lines.append("  ·  ".join(info))
+        return lines
+
+    def reset_text(self) -> None:
+        v = self.current()
+        self.txt.delete("1.0", "end")
+        if v:
+            self.txt.insert("1.0", "\n".join(self.build_lines(v)))
+            self.txt.edit_modified(False)
+        self.schedule_preview()
+
+    def on_option_change(self) -> None:
+        self.color_swatch.configure(bg=self.v_color.get())
+        self.reset_text() if not self.txt.edit_modified() else self.schedule_preview()
+
+    def pick_color(self) -> None:
+        c = colorchooser.askcolor(self.v_color.get())[1]
+        if c:
+            self.v_color.set(c)
+
+    def pick_font(self) -> None:
+        f = filedialog.askopenfilename(initialdir=r"C:\Windows\Fonts" if os.name == "nt" else "/",
+                                       filetypes=[("字型", "*.ttf *.ttc *.otf")])
+        if f:
+            self.v_font.set(f)
+
+    # ---------------- filter ----------------
+    def filter_for(self, lines: list[str], tag: str) -> str:
+        """One drawtext per line: line pitch = font size × 行距, independent of the font's own metrics."""
+        size = int(self.v_size.get())
+        pitch = max(1, round(size * float(self.v_lh.get())))
+        pos = self.v_pos.get()
+        mx, my, n = int(self.v_x.get()), int(self.v_y.get()), len(lines)
+        x_expr = f"w-text_w-{mx}" if pos.startswith("右") else str(mx)
+        common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={x_expr}"]
+        if self.v_font.get().strip():
+            common.append(f"fontfile='{ff_path(self.v_font.get().strip())}'")
+        if self.v_border.get() > 0:
+            common += [f"borderw={int(self.v_border.get())}", "bordercolor=black@0.85"]
+        if self.v_box.get():
+            pad = max(2, round((pitch - size) / 2) + 1)
+            common += ["box=1", f"boxcolor=black@{self.v_box_alpha.get():.2f}", f"boxborderw={pad}"]
+        parts = []
+        for i, line in enumerate(lines):
+            tf = self.tmpdir / f"text_{tag}_{i}.txt"
+            tf.write_text(line, encoding="utf-8")
+            parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common,
+                                                 (f"y=h-{my + (n - 1 - i) * pitch + size}" if pos.endswith("下") else f"y={my + i * pitch}")]))
+        return ",".join(parts)
+
+    def lines_now(self) -> list[str]:
+        return [l for l in self.txt.get("1.0", "end").splitlines() if l.strip()]
+
+    # ---------------- preview ----------------
+    def schedule_preview(self) -> None:
+        self.time_lbl.configure(text=f"{self.v_time.get():.1f}s")
+        if self._preview_job:
+            self.after_cancel(self._preview_job)
+        self._preview_job = self.after(250, self.render_preview)
+
+    def render_preview(self) -> None:
+        self._preview_job = None
+        v = self.current()
+        if not v:
+            return
+        lines = self.lines_now()
+        vf = self.filter_for(lines, "preview") if lines else "null"
+        out = self.tmpdir / "preview.png"
+        cw, ch = max(self.canvas.winfo_width() - 4, 200), max(self.canvas.winfo_height() - 4, 150)
+        vf += f",scale=w={cw}:h={ch}:force_original_aspect_ratio=decrease"
+        t = float(self.v_time.get())                  # read Tk variables on the Tk thread only
+        threading.Thread(target=self._preview_worker, args=(v, vf, out, t), daemon=True).start()
+
+    def _preview_worker(self, v: Path, vf: str, out: Path, t: float) -> None:
+        cmd = [FFMPEG, "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(v),
+               "-frames:v", "1", "-vf", vf, str(out)]
+        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
+        err = r.stderr.strip()
+        self.call_soon(lambda: self._show_preview(out, err))
+
+    def _show_preview(self, out: Path, err: str) -> None:
+        if err or not out.is_file():
+            self.status.configure(text="預覽失敗：" + (err[-300:] or "ffmpeg 無輸出"), foreground="#c00")
+            return
+        self.preview_img = tk.PhotoImage(file=str(out))
+        self.canvas.configure(image=self.preview_img, text="")
+        self.status.configure(text="預覽 OK（正式輸出為原解析度，字體大小以像素計）", foreground="#666")
+
+    # ---------------- export ----------------
+    def run_export(self, all_files: bool) -> None:
+        sel = [self.files[i] for i in self.lst.curselection()]
+        targets = list(self.files) if all_files else sel
+        if not targets:
+            messagebox.showinfo("提示", "請先加入並選取影片")
+            return
+        # 只輸出單支時套用手動修改的文字；多支時每支依自己的 JSON 產生
+        manual = self.lines_now() if (not all_files and len(targets) == 1) else None
+        self.save_settings()
+        # everything that touches Tk is prepared here, on the Tk thread
+        enc, crf, suffix = self.v_encoder.get(), int(self.v_crf.get()), self.v_suffix.get()
+        outroot = self.v_outdir.get().strip()
+        jobs = []
+        for i, v in enumerate(targets):
+            lines = manual if manual is not None else self.build_lines(v)
+            vf = self.filter_for(lines, f"exp{i}") if lines else "null"
+            outdir = Path(outroot) if outroot else v.parent
+            jobs.append((v, vf, outdir / f"{v.stem}{suffix}{v.suffix}"))
+        threading.Thread(target=self._export_worker, args=(jobs, enc, crf), daemon=True).start()
+
+    def _export_worker(self, jobs: list, enc: str, crf: int) -> None:
+        ok, fail = 0, []
+        total = len(jobs)
+        for i, (v, vf, out) in enumerate(jobs):
+            out.parent.mkdir(parents=True, exist_ok=True)
+            q = ["-crf", str(crf), "-preset", "medium"] if enc.startswith("lib") else \
+                ["-rc", "vbr", "-cq", str(crf), "-b:v", "0", "-preset", "p5"]
+            cmd = [FFMPEG, "-y", "-v", "error", "-i", str(v), "-vf", vf,
+                   "-c:v", enc, *q, "-pix_fmt", "yuv420p", "-c:a", "copy", "-map_metadata", "0",
+                   "-movflags", "+faststart", str(out)]
+            self.call_soon(lambda i=i, v=v: (self.status.configure(text=f"輸出中 {i+1}/{total}：{v.name}", foreground="#06c"),
+                                             self.prog.configure(maximum=total, value=i)))
+            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
+            if r.returncode == 0:
+                ok += 1
+                meta = meta_for(v)
+                if meta:  # keep the meta next to the tagged copy too
+                    try:
+                        shutil.copy2(meta, out.with_name(out.stem + ".meta.json"))
+                    except OSError:
+                        pass
+            else:
+                fail.append(f"{v.name}: {r.stderr.strip()[-200:]}")
+        msg = f"完成 {ok}/{total}" + ("\n\n失敗：\n" + "\n".join(fail) if fail else "")
+        self.call_soon(lambda: (self.prog.configure(value=total),
+                                self.status.configure(text=msg.splitlines()[0], foreground="#080" if not fail else "#c00"),
+                                messagebox.showinfo("輸出結果", msg)))
+
+    # ---------------- settings ----------------
+    def _setting_vars(self) -> dict:
+        return {"font": self.v_font, "size": self.v_size, "color": self.v_color, "x": self.v_x, "y": self.v_y,
+                "line_height": self.v_lh, "position": self.v_pos, "box": self.v_box, "box_alpha": self.v_box_alpha,
+                "border": self.v_border, "show_strength": self.v_strength, "show_ckpt": self.v_show_ckpt,
+                "show_lora": self.v_show_lora, "show_seed": self.v_show_seed, "show_time": self.v_show_time,
+                "show_version": self.v_show_ver,
+                "encoder": self.v_encoder,
+                "crf": self.v_crf, "suffix": self.v_suffix, "outdir": self.v_outdir}
+
+    def load_settings(self) -> None:
+        try:
+            data = json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+        except Exception:
+            return
+        for key, var in self._setting_vars().items():
+            if key in data:
+                try:
+                    var.set(data[key])
+                except tk.TclError:
+                    pass
+        geo = data.get("geometry")
+        if geo:
+            self.geometry(geo)
+
+    def save_settings(self) -> None:
+        data = {k: v.get() for k, v in self._setting_vars().items()}
+        data["geometry"] = self.geometry()
+        try:
+            SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        except OSError:
+            pass
+
+    def on_close(self) -> None:
+        self.save_settings()
+        shutil.rmtree(self.tmpdir, ignore_errors=True)
+        self.destroy()
+
+
+if __name__ == "__main__":
+    App().mainloop()
