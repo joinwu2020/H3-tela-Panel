@@ -335,13 +335,19 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
             key = "FL2VA" if values.get("first") and values.get("last") else ("L2VA" if values.get("last") else "I2VA")
         else:
             key = VIDEO_TASK.get(mode, "T2VA")
-        kw = dict(prompt=brief, task_type=labels.get(key, key), duration_seconds=max(1, round(float(values.get("seconds") or 5))),
+        kw = dict(prompt=brief, task_type=labels.get(key, key), duration_seconds=max(1, round(float(values.get("seconds") or 5) or 5)),
                   rewrite_mode=s.get("t8_rewrite") or "balanced", description_word_target=0, output_language=lang, seed=seed)
         if mode == "fl":
             if values.get("first"):
                 kw["first_frame"] = _image(values["first"])
             if values.get("last"):
                 kw["last_frame"] = _image(values["last"])
+        if mode == "remake":                       # Viggle Remake = reference generation on a guide video
+            kw["task_type"] = labels.get("Ref2VA", "Ref2VA")
+            kw["reference_images"] = _refs(values.get("pics") or [], 9)
+            kw["reference_context"] = ("<Video 1> 是要改造的引導影片（動作、鏡頭、構圖照原片）；"
+                                       + ("<Picture N> 是要換上的人物。" if values.get("variant", "swap") == "swap"
+                                          else "依提示詞編輯影片內容。"))
         if mode == "ref":
             kw["reference_images"] = _refs(values.get("pics") or [], 9)
             if values.get("video"):

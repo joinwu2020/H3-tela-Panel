@@ -20,7 +20,7 @@ class App:
         self.settings = core.Settings()
         self.t = core.I18n(self.settings.get("language") or "zh-TW")
         self.root = widgets.make_root()
-        self.root.title(self.t("app_title"))
+        self.root.title(f'{self.t("app_title")}  v{core.PANEL_VERSION}')
         widgets.INITIAL_DIR["path"] = self.settings.get("input_dir") or ""
         self.root.geometry(self.settings.get("geometry") or "1180x860")
         self.root.minsize(900, 640)

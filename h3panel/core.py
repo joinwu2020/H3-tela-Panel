@@ -5,6 +5,8 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 """
 from __future__ import annotations
 
+
+PANEL_VERSION = "20261210"
 import hashlib
 import json
 import os
@@ -158,6 +160,9 @@ K8 = "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0"
 K6 = "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0"
 K25 = ("1.0,0.986,0.972,0.957,0.940,0.923,0.905,0.885,0.864,0.842,0.818,0.792,0.765,0.735,0.702,0.667,"
        "0.628,0.585,0.538,0.486,0.429,0.364,0.290,0.207,0.111,0.0")
+# Viggle Remake 6-step curves (from Tela H3 Studio): swap = replace the person, edit = edit the video
+K_REMAKE_SWAP = "1.0,0.990476,0.965243,0.923077,0.8,0.631579,0.0"
+K_REMAKE_EDIT = "1.0,0.983607,0.96,0.923077,0.857143,0.705882,0.0"
 TURBO_FL = "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"
 TURBO_REF = "minimax_h3_ref2v_turbo_8step_v1.1_768p_comfyui_bf16.safetensors"
 PIKA_REF = "pika_h3_flex_ref2va_v1_bf16.safetensors"
@@ -165,6 +170,21 @@ VIDEO_RATIOS = ["16:9", "9:16", "4:3", "3:4", "1:1"]
 IMAGE_RATIOS = ["3:4", "4:3", "1:1", "9:16", "16:9"]
 SIDES = ["480", "544", "640", "736", "864", "1088"]
 MP_TIERS = ["2", "4", "8", "16"]
+
+
+def probe_duration(path: str, s: "Settings | None" = None) -> float:
+    """Video length in seconds via ffprobe (PATH or next to tela.exe); 0 if unknown."""
+    cands = [shutil.which("ffprobe") or ""]
+    if s is not None:
+        cands.append(str(Path(tela_exe(s)).parent / ("ffprobe.exe" if os.name == "nt" else "ffprobe")))
+    for exe in [c for c in cands if c and Path(c).exists()]:
+        try:
+            r = subprocess.run([exe, "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path],
+                               capture_output=True, text=True, timeout=30, creationflags=NOWIN)
+            return float((r.stdout or "0").strip() or 0)
+        except Exception:  # noqa: BLE001
+            continue
+    return 0.0
 
 
 def frames_for(seconds: float) -> int:
@@ -195,24 +215,27 @@ def image_size(ratio: str, mp: float) -> str:
 # Presets: id -> sampler options + LoRAs to add (looked up by file name inside models/loras)
 PRESETS: dict[str, list[dict[str, Any]]] = {
     "ref": [
-        {"id": "turbo8", "sampler": "euler", "cfg": 1.5, "knots": K8, "loras": [TURBO_REF]},
-        {"id": "pika6", "sampler": "euler", "cfg": 1.5, "knots": K6, "loras": [PIKA_REF]},
-        {"id": "default", "cfg": 1.5},
-        {"id": "std25", "sampler": "euler", "cfg": 1.5, "knots": K25},
+        {"id": "pika6", "sampler": "lcm", "cfg": 1, "knots": K6, "loras": [PIKA_REF]},      # official Pika H3 Flex
+        {"id": "turbo8", "sampler": "euler", "cfg": 1, "knots": K8, "loras": [TURBO_REF]},
+        {"id": "default"},
+        {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "6/3"},     # undistilled base
     ],
     "fl": [
         {"id": "turbo8", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K8, "loras": [TURBO_FL]},
-        {"id": "std25", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K25},
+        {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "6/3"},
         {"id": "default"},
     ],
     "t2v": [
         {"id": "turbo8", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K8, "loras": [TURBO_FL]},
-        {"id": "std25", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K25},
+        {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "6/3"},
         {"id": "default"},
+    ],
+    "remake": [
+        {"id": "remake6", "preset": "viggle-remake"},     # tela --preset viggle-remake (6-step euler, forced audio)
     ],
     "img": [
         {"id": "default"},
-        {"id": "std25", "sampler": "euler", "cfg": 1, "knots": K25},
+        {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "3/3"},     # stills use 3/3
     ],
 }
 
@@ -250,6 +273,17 @@ MODES: dict[str, dict[str, Any]] = {
         {"key": "window", "type": "check", "default": False},
     ]},
 }
+MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
+    {"key": "variant", "type": "combo", "options": ["swap", "edit"], "default": "swap"},
+    {"key": "guide", "type": "file", "kind": "video"},
+    {"key": "pics", "type": "files", "kind": "image", "optional": True},
+    {"key": "seconds", "type": "float", "default": 0, "min": 0, "max": 60},
+    {"key": "guide_mp", "type": "combo", "options": ["0.28", "0.38", "0.57"], "default": "0.28"},
+    {"key": "out_mp", "type": "combo", "options": ["0.38", "0.57", "0.92"], "default": "0.57"},
+    {"key": "audio", "type": "combo", "options": ["forced", "generate", "none"], "default": "forced"},
+    {"key": "pins", "type": "text", "default": ""},
+]}
+
 # Fields every mode has (rendered by the UI around the mode fields)
 COMMON_FIELDS = [
     {"key": "checkpoint", "type": "combo"},
@@ -440,6 +474,10 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         req["sampler"] = preset["sampler"]
     if "cfg" in preset:
         req["cfg"] = float(preset["cfg"])
+    if preset.get("steps"):
+        req["steps"] = int(preset["steps"])
+    if preset.get("preset"):
+        req["preset"] = preset["preset"]
     opts = []
     if preset.get("knots"):
         opts.append("knots=" + preset["knots"])
@@ -448,7 +486,29 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
     if opts:
         req["options"] = opts
 
-    if spec.get("image"):
+    if spec.get("remake"):
+        guide = v.get("guide") or ""
+        if not guide or not Path(guide).is_file():
+            raise JobError("err_remake_guide")
+        pics = v.get("pics") or []
+        if v.get("variant", "swap") == "swap" and not pics:
+            raise JobError("err_remake_pics")
+        secs = float(v.get("seconds") or 0) or probe_duration(guide, s)
+        if not secs:
+            raise JobError("err_remake_seconds")
+        # official: tela render --preset viggle-remake --checkpoint … --ref guide.mp4:0.28mp --ref sheet.png
+        #           --size 0.57mp --frames N [--knots <edit knots>] [--pins 12,184] --prompt @file -o …
+        req.update(frames=max(1, round(secs * FPS)), size=f"{v.get('out_mp') or '0.57'}mp",
+                   audio=v.get("audio") or "forced", crf=int(s.get("crf") or 12))
+        req["refs"] = [f"{A(guide)}:{v.get('guide_mp') or '0.28'}mp"] + [A(p) for p in pics]
+        opts = ["knots=" + K_REMAKE_EDIT] if v.get("variant") == "edit" else []   # swap knots = preset default
+        pins = [x for x in re.split(r"[\s,，]+", str(v.get("pins") or "").strip().lower()) if x]
+        if pins:
+            if not all(x.isdigit() or x == "none" for x in pins) or len(pins) != len(pics):
+                raise JobError("err_pins")
+            opts.append("pins=" + ",".join(pins))
+        req["options"] = opts
+    elif spec.get("image"):
         req.update(size=image_size(v["ratio"], float(v["mp"])), frames=1, audio="none")
         if v.get("pics"):
             req["refs"] = [A(p) for p in v["pics"]]
@@ -540,7 +600,7 @@ def _profile_flags(pr: dict[str, Any]) -> list[str]:
 def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     """One-shot `tela render` (reloads the model every job)."""
     r, pr = plan["req"], plan["profile"]
-    cmd = [tela_exe(s), "render", *_profile_flags(pr)]
+    cmd = [tela_exe(s), "render", *(["--preset", r["preset"]] if r.get("preset") else []), *_profile_flags(pr)]
     for k in ("size", "frames", "audio", "crf", "sampler", "cfg", "steps", "window_frames", "window_overlap", "seed"):
         if k in r:
             val = f"{r[k]:g}" if isinstance(r[k], float) else str(r[k])
@@ -611,6 +671,36 @@ def _read_lines(stream, emit: Callable[[str], None]) -> None:
                 emit(line)
 
 
+def _api_error(res, code=None) -> str:
+    if isinstance(res, dict):
+        e = res.get("error", res)
+        if isinstance(e, dict):
+            return str(e.get("message") or e)
+        return str(e)
+    if isinstance(res, (bytes, bytearray)):
+        return f"HTTP {code}: {res[:300].decode('utf-8', 'replace')}"
+    return str(res)
+
+
+def acp_unencodable(text: str) -> list[str]:
+    """Characters the Windows ANSI code page (Big5 = cp950 on zh-TW) cannot represent."""
+    if os.name != "nt":
+        return []
+    try:
+        import ctypes
+        enc = f"cp{ctypes.windll.kernel32.GetACP()}"
+        "".encode(enc)
+    except Exception:  # noqa: BLE001
+        return []
+    bad = []
+    for ch in dict.fromkeys(text):
+        try:
+            ch.encode(enc)
+        except UnicodeEncodeError:
+            bad.append(ch)
+    return bad
+
+
 class TelaServe:
     def __init__(self, s: Settings, log: Callable[[str], None]) -> None:
         self.s, self.log = s, log
@@ -623,6 +713,7 @@ class TelaServe:
         self.tail: deque = deque(maxlen=80)
         self.exit_code: int | None = None
         self.force_legacy = False
+        self.no_v1 = False                 # this tela has no /v1/videos
         self.version = ""                  # read from serve's own startup banner          # set when /render answered "legacy POST /render is disabled"
 
     def _log(self, line: str) -> None:
@@ -686,6 +777,96 @@ class TelaServe:
             time.sleep(1)
         self.stop()
         raise JobError("err_serve_timeout")
+
+    def _http(self, method: str, path: str, body: dict | None = None, timeout: float = 30):
+        """→ (status, parsed json or raw bytes, headers)"""
+        import urllib.error
+        import urllib.request
+        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        rq = urllib.request.Request(self.url + path, data=data, method=method,
+                                    headers={"Content-Type": "application/json"} if data is not None else {})
+        try:
+            with urllib.request.urlopen(rq, timeout=timeout) as r:
+                raw, code, hdr = r.read(), r.status, dict(r.headers)
+        except urllib.error.HTTPError as e:
+            raw, code, hdr = e.read(), e.code, dict(e.headers or {})
+        if "json" in (hdr.get("Content-Type") or hdr.get("content-type") or "") or raw[:1] in (b"{", b"["):
+            try:
+                return code, json.loads(raw.decode("utf-8", "replace")), hdr
+            except ValueError:
+                pass
+        return code, raw, hdr
+
+    def render_v1(self, req: dict, cancelled: Callable[[], bool], progress: Callable[[int], None],
+                  critical: tuple = ()) -> dict | None:
+        """tela ≥ 0.5.18: POST /v1/videos (async) → poll GET /v1/videos/{id} → download /content if needed.
+        Returns None when this tela has no /v1/videos (caller falls back to legacy /render)."""
+        import re
+        body = {k: v for k, v in req.items() if k != "out"}     # the server never writes to our paths over HTTP
+        self.v1_dropped = []
+        for _ in range(12):
+            try:
+                code, res, _ = self._http("POST", "/v1/videos", body)
+            except Exception as e:  # noqa: BLE001
+                return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+            m = re.search(r"'([\w-]+)' is not allowed", _api_error(res, code)) if code >= 400 else None
+            if not m or m.group(1) not in body:
+                break
+            if m.group(1) in critical:                            # e.g. remake/knots: dropping would change the video
+                return {"ok": False, "needs_cli": True, "error": f"/v1/videos refuses '{m.group(1)}'"}
+            body.pop(m.group(1))                                  # field this tela refuses over HTTP: drop and retry
+            self.v1_dropped.append(m.group(1))
+            self._log(f"— /v1/videos refuses '{m.group(1)}', retrying without it —")
+        if code in (404, 405) or (isinstance(res, dict) and (res.get("error") or {}).get("code") == "not_found"
+                                  and "videos" in json.dumps(res)):
+            return None
+        if not isinstance(res, dict) or not res.get("id"):
+            return {"ok": False, "error": _api_error(res, code)}
+        vid, t0, last_p, last_beat, proc = res["id"], time.time(), -1, time.time(), self.proc
+        while True:
+            if cancelled():
+                try:
+                    self._http("DELETE", f"/v1/videos/{vid}", timeout=5)
+                except Exception:  # noqa: BLE001
+                    pass
+                return {"ok": False, "error": "cancelled"}
+            if proc is not None and proc.poll() is not None:
+                self.exit_code = proc.returncode
+                time.sleep(0.5)
+                return {"ok": False, "error": f"tela serve exited during render (exit {proc.returncode})"}
+            try:
+                code, st, _ = self._http("GET", f"/v1/videos/{vid}", timeout=10)
+            except Exception:  # noqa: BLE001
+                time.sleep(1)
+                continue
+            st = st if isinstance(st, dict) else {}
+            status = str(st.get("status") or "").lower()
+            p = st.get("progress")
+            if isinstance(p, (int, float)) and int(p) != last_p:
+                last_p = int(p)
+                progress(last_p)
+            elif time.time() - last_beat >= 15:
+                last_beat = time.time()
+                self._log(f"… {status or 'rendering'} {int(time.time() - t0)} s")
+            if status in ("completed", "succeeded", "done", "finished"):
+                break
+            if status in ("failed", "error", "cancelled", "canceled"):
+                return {"ok": False, "error": _api_error(st.get("error") or st, code), "job": st}
+            time.sleep(1)
+        out = Path(req["out"])
+        if True:                                                 # always download the result to our path
+            code, body, _ = self._http("GET", f"/v1/videos/{vid}/content", timeout=600)
+            if code == 200 and isinstance(body, (bytes, bytearray)) and body:
+                out.parent.mkdir(parents=True, exist_ok=True)
+                out.write_bytes(body)
+        try:
+            self._http("DELETE", f"/v1/videos/{vid}", timeout=10)    # drop the server-side copy
+        except Exception:  # noqa: BLE001
+            pass
+        self.last_used = time.time()
+        return {"ok": out.is_file(), **{k: v for k, v in st.items() if k not in ("object",)},
+                **({"dropped_fields": self.v1_dropped} if self.v1_dropped else {}),
+                **({} if out.is_file() else {"error": "finished but no output file"})}
 
     def render(self, req: dict, cancelled: Callable[[], bool] = lambda: False) -> dict:
         """POST /render. Watches the serve process meanwhile: if tela exits mid-render, report its exit code
@@ -877,7 +1058,34 @@ class Queue:
         self.serve.ensure(job["plan"]["profile"], lambda: bool(job.get("cancel")))
         job["stage"] = "rendering"
         self.on_event("stage", job)
-        res = self.serve.render(job["plan"]["req"], lambda: bool(job.get("cancel")))
+        cancelled = lambda: bool(job.get("cancel"))  # noqa: E731
+
+        def progress(p: int) -> None:
+            job["progress"] = p
+            self.on_event("stage", job)
+
+        res = None
+        r = job["plan"]["req"]
+        local_files = bool(r.get("refs") or r.get("first_frame") or r.get("last_frame"))
+        # /v1/videos refuses local file paths ("not allowed over HTTP for 'refs'"): jobs with pictures,
+        # guide videos or first/last frames keep using POST /render, which reads them from disk.
+        if not MODES[job["mode"]].get("image") and not self.serve.no_v1 and not local_files:
+            crit = ("preset", "knots", "options", "pins", "refs") if job["mode"] == "remake" else ()
+            res = self.serve.render_v1(job["plan"]["req"], cancelled, progress, crit)
+            if res and res.get("needs_cli"):
+                self.on_event("log", {"id": job["id"], "line": f"— {res['error']}: running this job with tela render —"})
+                self.serve.stop()
+                self._run_cli(job)
+                job["engine"] = "render(cli)"
+                return
+            if res is None:
+                self.serve.no_v1 = True
+                self.on_event("log", {"id": job["id"], "line": "— no /v1/videos in this tela, using /render —"})
+        if res is None:
+            res = self.serve.render(job["plan"]["req"], cancelled)
+        if res and not res.get("ok") and "not allowed over HTTP" in json.dumps(res) and not job.get("cancel"):
+            self.on_event("log", {"id": job["id"], "line": "— /v1/videos refused a local path, using /render —"})
+            res = self.serve.render(job["plan"]["req"], cancelled)
         if not res.get("ok") and "allow-legacy-render" in json.dumps(res) and not self.serve.force_legacy:
             # this tela needs --allow-legacy-render but its --help did not say so: restart serve with it, retry once
             self.on_event("log", {"id": job["id"], "line": "— tela needs --allow-legacy-render, restarting serve —"})
@@ -890,6 +1098,23 @@ class Queue:
             self.on_event("stage", job)
             res = self.serve.render(job["plan"]["req"], lambda: bool(job.get("cancel")))
         job["result"] = {k: v for k, v in res.items() if k != "tail"}
+        if not res.get("ok") and not job.get("cancel") and CODEPAGE_ERR in json.dumps(res, ensure_ascii=False):
+            # tela turned some text into the Windows ANSI code page (Big5) and failed. Name the characters, then
+            # retry once the way Tela H3 Studio does: one-shot `tela render` with the prompt in a UTF-8 file.
+            r = job["plan"]["req"]
+            bad = acp_unencodable(r.get("prompt", "") + r.get("prompt_neg", ""))
+            note = ("prompt characters not in the system code page: " + " ".join(bad[:40])) if bad else \
+                   "no prompt character is outside the system code page; a path or option may be the cause"
+            self.on_event("log", {"id": job["id"], "line": "— " + note + " —"})
+            self.on_event("log", {"id": job["id"], "line": "— retrying with tela render --prompt @file —"})
+            job["codepage_note"] = note
+            self.serve.stop()                       # free the GPU for the one-shot render
+            job.pop("error", None)
+            self._run_cli(job)
+            job["engine"] = "render(@file)"
+            if job.get("error"):
+                job["error"] = note + "\n\n" + job["error"]
+            return
         if not res.get("ok") and not job.get("cancel"):
             msg = str(res.get("error") or "") or json.dumps({k: v for k, v in res.items() if k != "tail"}, ensure_ascii=False)
             job["error"] = msg + ("\n\n--- tela ---\n" + res["tail"] if res.get("tail") else "")
@@ -904,8 +1129,17 @@ class Queue:
 
         job["stage"] = "rendering"
         self.on_event("stage", job)
-        exe = Path(job["cmd"][0])
-        self.proc = subprocess.Popen(job["cmd"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
+        cmd = list(job["cmd"])
+        pdir = DATA / "prompts"
+        pdir.mkdir(parents=True, exist_ok=True)
+        for flag in ("--prompt",):                  # @file is documented for --prompt only
+            if flag in cmd:
+                i = cmd.index(flag) + 1
+                f = pdir / f"{job['id']}{flag.replace('--', '_')}.txt"
+                f.write_text(cmd[i], encoding="utf-8")
+                cmd[i] = "@" + ascii_path(str(f), self.s)
+        exe = Path(cmd[0])
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
                                      stdin=subprocess.DEVNULL, env=tela_env(),
                                      cwd=str(exe.parent) if exe.is_file() else None)
         _read_lines(self.proc.stdout, emit)
@@ -923,7 +1157,11 @@ class Queue:
                 self.current = job
             job["status"] = "running"
             job["started"] = time.time()
-            job["engine"] = self.engine()
+            # Viggle remake is a `tela render` feature (as in Tela-H3-Studio): never send it to tela serve
+            job["engine"] = "render" if MODES[job["mode"]].get("remake") else self.engine()
+            if job["engine"] == "render" and self.serve.alive():
+                self.on_event("log", {"id": job["id"], "line": "— remake runs with tela render; unloading tela serve —"})
+                self.serve.stop()             # free VRAM for the one-shot render
             self.on_event("started", job)
             try:
                 if job["engine"] == "serve":
@@ -998,6 +1236,7 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
         "mode": job["mode"],
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "app": "H3 Panel",
+        "panel_version": PANEL_VERSION,
         "tela_version": (serve.version if serve is not None and job.get("engine") == "serve" and serve.version
                          else _tela_version(tela_exe(s))),
         "engine": job.get("engine"),

@@ -1,4 +1,4 @@
-# H3 Panel 20261209
+# H3 Panel
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -21,6 +21,7 @@
 - [資料夾結構](#資料夾結構)
 - [擴充](#擴充)
 - [常見問題](#常見問題)
+- [版本紀錄](#版本紀錄)
 - [授權與致謝](#授權與致謝)
 
 ---
@@ -130,8 +131,11 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 | 文生影片 | — | 比例、短邊、秒數、聲音、分窗 |
 | 首尾幀 | 首幀、尾幀（擇一即可，同一張 = 循環） | 比例（auto 跟隨首幀）、秒數 |
 | 多參考 / 換人 | 參考圖、參考影片、參考音訊 | 聲音（forced = 原片聲音）、分窗 |
+| Viggle 換人 / 編輯 | 引導影片（畫布）、人物圖（swap 必填） | swap / edit、秒數（0 = 整段）、引導 / 輸出解析度、關鍵幀錨定 `--pins` |
 
 幀數自動換算成 H3 需要的 `17k+5`（24 fps）。
+
+**Viggle Remake**：需要 `viggle_remake_swap_pruned_int8_convrot` / `viggle_remake_edit_pruned_int8_convrot` 主模型（[Viggle/Viggle-Remake](https://huggingface.co/Viggle/Viggle-Remake)），切換 swap / edit 時主模型會自動跟著換。固定 `--remake on`、euler、CFG 1、各自的 6 步曲線；引導影片以 `:0.28mp` 縮小送入；秒數填 0 會用 ffprobe 讀整段長度。edit 模式可填關鍵幀號（`--pins`）錨定畫面。serve 引擎下這些以請求的 `options` 送出（`remake=on` 等），與 H3-tela Studio 的做法相同。
 
 ### 多個 LoRA
 
@@ -317,6 +321,18 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 「佇列與歷史」選那一筆 →「錯誤訊息」，會附 tela 最後 20 行輸出（例如顯存不足）。
 
 ---
+
+## 版本紀錄
+
+### 20261210
+- Viggle 換人 / 編輯：依 tela 官方 README 改用 `--preset viggle-remake`，移除不存在的 `--remake on`、`--keyframe-until`；edit 帶官方 edit knots；`--pins` 每張圖一個值，可用 `none`
+- Viggle remake 一律以 `tela render` 執行（serve 模式下會先卸載 serve 釋放顯存）
+- 提示詞一律寫成 UTF-8 TXT，以 `--prompt @檔案` 傳給 tela，避開 Big5 字碼頁錯誤；serve 遇到字碼頁錯誤時自動改用 render 重跑
+- tela serve：純文字影片走 `/v1/videos`（顯示進度 %），有參考圖 / 導引影片 / 首尾幀的任務仍走 `/render`（`/v1` 不接受本機路徑）
+- 預設組合對齊官方：Pika 6 步改 lcm / CFG 1.0，Turbo 8 步 CFG 1.0，「tela 預設」不再強加 CFG，標準 25 步改為官方 32 步（CFG 4.5、shift 6/3，圖片 3/3）
+- 佇列：每列 ✕ 可單獨取消，選取不再被刷新清掉，支援 Delete 鍵
+- 歷史紀錄：新增「全部清除」，可多選後一次刪除
+- 視窗標題與 meta.json 加入 `panel_version`
 
 ## 授權與致謝
 

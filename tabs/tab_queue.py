@@ -20,10 +20,12 @@ class QueueTab(ttk.Frame):
 
         # ---- queue
         top = ttk.LabelFrame(pw, text=self.t("queue_now"), padding=6)
-        self.q = ttk.Treeview(top, columns=("status", "mode", "prompt", "time"), show="headings", height=5)
-        for c, w in (("status", 90), ("mode", 90), ("prompt", 520), ("time", 90)):
-            self.q.heading(c, text=self.t("col_" + c))
-            self.q.column(c, width=w, stretch=(c == "prompt"))
+        self.q = ttk.Treeview(top, columns=("x", "status", "mode", "prompt", "time"), show="headings", height=5)
+        for c, w in (("x", 34), ("status", 90), ("mode", 90), ("prompt", 520), ("time", 90)):
+            self.q.heading(c, text="" if c == "x" else self.t("col_" + c))
+            self.q.column(c, width=w, stretch=(c == "prompt"), anchor="center" if c == "x" else "w")
+        self.q.bind("<Button-1>", self._click_x, add="+")
+        self.q.bind("<Delete>", lambda e: self.cancel_sel())
         self.q.pack(fill="both", expand=True)
         bar = ttk.Frame(top)
         bar.pack(fill="x", pady=(6, 0))
@@ -50,10 +52,12 @@ class QueueTab(ttk.Frame):
             self.h.column(c, width=w, stretch=(c == "prompt"))
         self.h.pack(fill="both", expand=True)
         self.h.bind("<Double-Button-1>", lambda e: self.open_sel())
+        self.h.bind("<Delete>", lambda e: self.delete_sel())
         hb = ttk.Frame(hf)
         hb.pack(fill="x", pady=(6, 0))
         for key, fn in (("open_file", self.open_sel), ("reveal", self.reveal_sel), ("rerun", self.rerun_sel),
-                        ("load_to_form", self.load_sel), ("show_error", self.error_sel), ("delete", self.delete_sel)):
+                        ("load_to_form", self.load_sel), ("show_error", self.error_sel), ("delete", self.delete_sel),
+                        ("clear_history", self.clear_history)):
             ttk.Button(hb, text=self.t(key), command=fn).pack(side="left", padx=(0, 6))
         ttk.Button(hb, text=self.t("open_output_dir"),
                    command=lambda: widgets.open_path(str(core.output_dir(app.settings)))).pack(side="right")
@@ -90,15 +94,36 @@ class QueueTab(ttk.Frame):
             self.progress.configure(text="")
             self.render_history()
 
+    def _click_x(self, e):
+        """✕ column: cancel / remove that one job."""
+        if self.q.identify_region(e.x, e.y) == "cell" and self.q.identify_column(e.x) == "#1":
+            iid = self.q.identify_row(e.y)
+            if iid:
+                self.app.queue.cancel(iid)
+                self.render_queue()
+                return "break"
+
     def render_queue(self):
-        self.q.delete(*self.q.get_children())
+        # update rows in place: rebuilding every second wiped the user's selection
         cur = self.app.queue.current
         rows = ([cur] if cur else []) + list(self.app.queue.jobs)
         for j in rows:
             el = f"{time.time() - j['started']:.0f}s" if j.get("started") and j is cur else ""
             st = self.t("stage_" + j["stage"]) if j is cur and j.get("stage") else self.t("st_" + j["status"])
-            self.q.insert("", "end", iid=j["id"], values=(st, self.t("tab_" + j["mode"]),
-                                                          j["values"].get("prompt", "")[:120].replace("\n", " "), el))
+            if j is cur and j.get("stage") == "rendering" and isinstance(j.get("progress"), int):
+                st += f" {j['progress']}%"
+            vals = ("✕", st, self.t("tab_" + j["mode"]), j["values"].get("prompt", "")[:120].replace("\n", " "), el)
+            if self.q.exists(j["id"]):
+                self.q.item(j["id"], values=vals)
+            else:
+                self.q.insert("", "end", iid=j["id"], values=vals)
+        keep = {j["id"] for j in rows}
+        gone = [i for i in self.q.get_children() if i not in keep]
+        if gone:
+            self.q.delete(*gone)
+        for n, j in enumerate(rows):                       # keep queue order
+            if self.q.index(j["id"]) != n:
+                self.q.move(j["id"], "", n)
 
     def tick(self):
         if self.app.queue.current:
@@ -183,6 +208,14 @@ class QueueTab(ttk.Frame):
             del self.app.queue.history[i]
         core.save_json(core.HISTORY_FILE, self.app.queue.history)
         self.render_history()
+
+    def clear_history(self):
+        """Clear every history row (output files stay on disk)."""
+        from tkinter import messagebox
+        if self.app.queue.history and messagebox.askyesno(self.t("clear_history"), self.t("clear_history_ask"), parent=self):
+            self.app.queue.history.clear()
+            core.save_json(core.HISTORY_FILE, self.app.queue.history)
+            self.render_history()
 
 
 def build(parent, app):

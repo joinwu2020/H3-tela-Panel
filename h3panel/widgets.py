@@ -306,6 +306,8 @@ class ModeForm(ttk.Frame):
         self.columnconfigure(1, weight=1)
         self._build()
         self.load_state()
+        if "variant" in self.widgets:                  # Viggle Remake: swap / edit picks the matching checkpoint
+            self.widgets["variant"].trace_add("write", lambda *_: self._match_variant())
 
     # ---- build
     def _label(self, row: int, key: str) -> None:
@@ -314,6 +316,9 @@ class ModeForm(ttk.Frame):
     def _field(self, row: int, f: dict) -> None:
         key, typ = f["key"], f["type"]
         self._label(row, key)
+        hint_key = f"h_{self.mode}_{key}"
+        if hint_key in self.t.base:                    # optional grey hint to the right of the widget
+            ttk.Label(self, text=self.t(hint_key), foreground="#888").grid(row=row, column=1, sticky="e", padx=(0, 4))
         if typ == "combo":
             var = tk.StringVar(value=str(f.get("default", "")))
             w = ttk.Combobox(self, textvariable=var, values=f.get("options", []), state="readonly", width=12)
@@ -339,7 +344,10 @@ class ModeForm(ttk.Frame):
             self.widgets[key] = w
         elif typ == "text":
             var = tk.StringVar()
-            ttk.Entry(self, textvariable=var).grid(row=row, column=1, sticky="ew", pady=3)
+            if hint_key in self.t.base:                # leave room for the hint on the right
+                ttk.Entry(self, textvariable=var, width=40).grid(row=row, column=1, sticky="w", pady=3)
+            else:
+                ttk.Entry(self, textvariable=var).grid(row=row, column=1, sticky="ew", pady=3)
             self.widgets[key] = var
 
     def _build(self) -> None:
@@ -422,7 +430,10 @@ class ModeForm(ttk.Frame):
         m = core.scan_models(self.app.settings, refresh=force)
         import re
         hint = re.compile(self.spec["ckpt_hint"], re.I)
-        cks = sorted(m["checkpoints"], key=lambda p: (0 if hint.search(Path(p).name) else 1, Path(p).name.lower()))
+        variant = str(self.widgets["variant"].get()).lower() if "variant" in self.widgets else ""
+        cks = sorted(m["checkpoints"], key=lambda p: (0 if hint.search(Path(p).name) else 1,
+                                                       0 if variant and variant in Path(p).name.lower() else 1,
+                                                       Path(p).name.lower()))
         self._ck_paths = cks
         self.ckpt_box["values"] = [Path(p).name for p in cks]
         self.loras.set_files(m["loras"])
@@ -431,6 +442,18 @@ class ModeForm(ttk.Frame):
             self.ckpt_box.current(cks.index(cur))
         elif cks and not self.ckpt.get():
             self.ckpt_box.current(0)
+
+    def _match_variant(self) -> None:
+        want = str(self.widgets["variant"].get() or "").lower()
+        cur = Path(self.ckpt_path()).name.lower()
+        if not want or want in cur:
+            return
+        for i, p in enumerate(self._ck_paths):
+            name = Path(p).name.lower()
+            if ("remake" in name or "viggle" in name) and want in name:
+                self.ckpt_box.current(i)
+                self.app.status(self.t("ckpt_follow_variant", name=Path(p).name))
+                return
 
     def ckpt_path(self) -> str:
         i = self.ckpt_box.current()
