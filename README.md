@@ -325,7 +325,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ## 版本紀錄
 
 ### 20261210-1
-- Viggle 換人 / 編輯改為與 Tela-H3-Studio v0.4.8 相同的流程（實測穩定）：
+- Viggle 換人 / 編輯改為與 [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/) 相同的流程（實測穩定）：
   - 第 1 步 FFmpeg 把引導影片置中裁切成輸出尺寸、對齊 24 fps（可選模糊原人物臉 / 全身），起始秒數與長度可設
   - 第 2 步 `tela render --quant dit=… --quant vae-video-dec=int8 --remake on --sampler euler --cfg 1.0 --knots <swap|edit> [--pins … --keyframe-until …] --ref 引導影片[:0.28mp] --ref 人物圖 --size WxH --pix-fmt yuv420p --prompt @UTF-8.txt`
   - 不帶任何 `--lora`；輸出尺寸走官方階梯（0.57 MP = 1024x576 / 576x1024）；引導解析度 auto（有 pins 或 ≤0.45 MP 用原尺寸）；音訊 auto（引導影片有聲音就 forced，否則 generate）
