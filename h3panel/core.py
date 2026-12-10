@@ -6,13 +6,14 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261210-1"
+PANEL_VERSION = "20261210-2"
 import hashlib
 import json
 import os
 import re
 import shlex
 import shutil
+import sys
 import subprocess
 import threading
 import time
@@ -94,6 +95,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tela_port": 8765,
     "serve_idle_min": 0,       # stop serve after N idle minutes to free VRAM (0 = never)
     "input_dir": "",           # default folder for file pickers (files are used in place, never copied)
+    "preview": "on",           # tela render --preview on → separate live preview window
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
     "t8_source": "api",        # api | local
     "t8_api_base": "",
@@ -202,6 +204,25 @@ def _ff_tool(name: str, s: "Settings | None" = None) -> str:
     if s is not None:
         cands.append(str(Path(tela_exe(s)).parent / (name + (".exe" if os.name == "nt" else ""))))
     return next((c for c in cands if c and Path(c).exists()), "")
+
+
+def count_frames(path: str, s: "Settings | None" = None) -> int:
+    """Exact number of video frames (decoded packet count) via ffprobe; 0 if unknown."""
+    exe = _ff_tool("ffprobe", s)
+    if not exe:
+        return 0
+    try:
+        r = subprocess.run([exe, "-v", "error", "-select_streams", "v:0", "-count_packets", "-show_entries",
+                            "stream=nb_read_packets", "-of", "csv=p=0", path], capture_output=True, text=True,
+                           timeout=120, creationflags=NOWIN)
+        return int((r.stdout or "0").strip().split(",")[0] or 0)
+    except (ValueError, OSError, subprocess.SubprocessError):
+        return 0
+
+
+def _grid_up(frames: int) -> int:
+    """tela's frame grid (17k+5), rounding up."""
+    return frames if frames <= 5 else 5 + -(-(frames - 5) // 17) * 17
 
 
 def probe_video(path: str, s: "Settings | None" = None) -> dict:
@@ -643,8 +664,19 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         pics = v.get("pics") or []
         rms = refmod_specs(v.get("refmods") or [], v.get("refmod_strength", 1.0), s)
         edit = v.get("variant") == "edit"
-        if not edit and not pics and not rms:
+        auto_frame = edit and not pics and not rms
+        if not pics and not rms and not edit:
             raise JobError("err_remake_pics")
+        # tela: "remake mode requires at least one reference image". edit with no picture → the first frame of
+        # the (cropped) guide is extracted at run time and passed as an unpinned reference; the prompt does the edit
+        # swap / edit need their own checkpoint: follow the variant if the other one was left selected
+        want, other = ("edit", "swap") if edit else ("swap", "edit")
+        name = Path(ck).name
+        if other in name.lower() and want not in name.lower():
+            sib = Path(ck).with_name(re.sub(other, want, name, flags=re.I))
+            if not sib.is_file():
+                raise JobError("err_remake_ckpt_" + want)
+            ck = str(sib)
         meta = probe_video(guide, s)
         start = max(0.0, float(v.get("start") or 0))
         if meta["duration"] and start >= meta["duration"]:
@@ -659,11 +691,17 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         tw, th = (int(x) for x in size.split("x"))
         frames = max(1, round(secs * FPS))
         pins = [x for x in re.split(r"[\s,，]+", str(v.get("pins") or "").strip().lower()) if x]
+        if pins and auto_frame:
+            # the auto first-frame reference is the guide's own frame: pinning it would lock the unedited look,
+            # so pins only apply to pictures you add yourself
+            pins = []
         if pins:
-            if not all(x.isdigit() or x == "none" for x in pins) or len(pins) != len(pics):
-                raise JobError("err_pins")
+            if not all(x.isdigit() or x == "none" for x in pins):
+                raise JobError("err_pins_format")
+            if len(pins) != len(pics):
+                raise JobError(f"err_pins_count:{len(pins)}:{len(pics)}")
             if any(x.isdigit() and int(x) >= frames for x in pins):
-                raise JobError("err_pins")
+                raise JobError(f"err_pins_range:{frames}")
         gm = str(v.get("guide_mp") or "auto")
         out_mp = tw * th / 1e6
         if gm == "auto":
@@ -686,9 +724,11 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         gfile = gdir / f"guide_{out_path.stem}_{int(time.time() * 1000) % 10**8}.mp4"
         prep = {"src": guide, "dst": str(gfile), "w": tw, "h": th, "start": start, "seconds": secs,
                 "blur": v.get("blur") or "none"}
+        if auto_frame:
+            prep["frame0"] = str(gfile.with_suffix(".png"))
         g = str(gfile)                       # made ASCII-safe after ffmpeg has written it (see Queue._prep_guide)
         req.update(frames=frames, size=size, audio=audio, crf=int(s.get("crf") or 16), cfg=1.0, sampler="euler")
-        req["refs"] = [f"{g}:{gm}mp" if gm else g] + [A(p) for p in pics]
+        req["refs"] = [f"{g}:{gm}mp" if gm else g] + [A(p) for p in pics] + ([prep["frame0"]] if auto_frame else [])
         req["refmods"] = rms
         opts = ["remake=on", "knots=" + (K_REMAKE_EDIT if edit else K_REMAKE_SWAP)]
         if pins:
@@ -817,7 +857,19 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
             cmd += ["--" + k.replace("_", "-"), r[k]]
     if r.get("prompt_neg"):
         cmd += ["--prompt-neg", r["prompt_neg"]]
-    return cmd + ["--prompt", r["prompt"], "-o", r["out"]]
+    return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
+
+
+def prompt_file(text: str, s: "Settings | None" = None) -> str:
+    """Prompt → UTF-8 text file (named by content) for `--prompt @file`: no Chinese, quotes or newlines ever go
+    through the Windows command line / ANSI code page."""
+    import hashlib as _h
+    d = DATA / "prompts"
+    d.mkdir(parents=True, exist_ok=True)
+    f = d / f"p_{_h.sha1(text.encode('utf-8')).hexdigest()[:16]}.txt"
+    if not f.is_file():
+        f.write_text(text, encoding="utf-8")
+    return ascii_path(str(f), s) if (s is not None and os.name == "nt") else str(f)
 
 
 def build_command(mode, v, s, out_path, seed) -> list[str]:
@@ -871,6 +923,80 @@ def _read_lines(stream, emit: Callable[[str], None]) -> None:
             line = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", raw.decode("utf-8", "replace")).strip()
             if line:
                 emit(line)
+
+
+# ---------------------------------------------------------------- live preview (separate window process)
+
+PREVIEW_FILE = DATA / "preview" / "current.json"
+PREVIEW_LAST: dict = {}
+_PREVIEW_PROC: list = [None]
+
+
+def write_preview(d: dict) -> None:
+    """Latest preview frame for preview_window.pyw (atomic replace; the window polls it)."""
+    PREVIEW_LAST.clear()
+    PREVIEW_LAST.update(d)
+    try:
+        PREVIEW_FILE.parent.mkdir(parents=True, exist_ok=True)
+        tmp = PREVIEW_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(d, t=time.time()), ensure_ascii=False), encoding="utf-8")
+        tmp.replace(PREVIEW_FILE)
+    except OSError:
+        pass
+
+
+def open_preview_window() -> None:
+    """Start the preview window as its own process (a crash or a slow redraw there never touches the panel)."""
+    p = _PREVIEW_PROC[0]
+    if p is not None and p.poll() is None:
+        return
+    script = ROOT / "preview_window.pyw"
+    if not script.is_file():
+        return
+    exe = sys.executable
+    if os.name == "nt" and exe.lower().endswith("python.exe"):
+        exe = exe[:-10] + "pythonw.exe"
+    try:
+        _PREVIEW_PROC[0] = subprocess.Popen([exe, str(script), str(PREVIEW_FILE)], cwd=str(ROOT), creationflags=NOWIN)
+    except OSError:
+        pass
+
+
+def _read_hud(stream, emit: Callable[[str], None], job: dict) -> None:
+    """tela --preview output: picture rows → preview file; other lines → log; \r progress → log every 2 s."""
+    import codecs
+    from .hud import HudScreen
+    dec = codecs.getincrementaldecoder("utf-8")("replace")
+    last = [0.0]
+    title = f"{job['mode']} · {Path(job.get('out', '')).name}"
+
+    def status(line: str) -> None:
+        if time.time() - last[0] >= 2:
+            last[0] = time.time()
+            emit(line)
+
+    seen: set[str] = set()
+    last_rows: list[str] = []
+
+    def frame(rows: list[str]) -> None:
+        last_rows[:] = rows
+        write_preview({"id": job["id"], "title": title, "rows": rows, "state": "running"})
+        for r in rows:                                   # errors printed inside the HUD must still reach the log
+            t = plain(r).strip()
+            if t and t not in seen and re.search(r"error|failed|tela:|requires|not found|cannot|invalid", t, re.I):
+                seen.add(t)
+                emit(t)
+
+    from .hud import plain
+    scr = HudScreen(emit, frame, status, interval=0.25)
+    while True:
+        chunk = stream.read1(4096) if hasattr(stream, "read1") else stream.read(4096)
+        if not chunk:
+            break
+        scr.feed(dec.decode(chunk))
+    scr.feed(dec.decode(b"", final=True))
+    scr.close()
+    job["_hud_text"] = [t for t in (plain(r).replace("▀", "").strip() for r in last_rows) if t]
 
 
 def _api_error(res, code=None) -> str:
@@ -1338,28 +1464,78 @@ class Queue:
                 if not job.get("cancel"):
                     job["error"] = "ffmpeg: guide video preprocessing failed\n" + "\n".join(tail[-6:])
                 return
-            cmd = [c.replace(job["plan"]["prep"]["dst"], g) for c in cmd]
+            pp = job["plan"]["prep"]
+            if pp.get("frame0"):
+                f0 = self._grab_frame0(pp, emit)
+                if not f0:
+                    job["error"] = "ffmpeg: could not extract the first frame\n" + "\n".join(tail[-6:])
+                    return
+                cmd = [f0 if c == pp["frame0"] else c for c in cmd]
+            cmd = [c.replace(pp["dst"], g) for c in cmd]
+            # tela rounds --frames up to its 17k+5 grid and needs that many guide frames
+            # ("remake guide has 182 frames, 192 needed"): use the largest grid size the cropped guide covers
+            n = count_frames(pp["dst"], self.s)
+            if n and "--frames" in cmd:
+                i = cmd.index("--frames") + 1
+                want = int(cmd[i])
+                fit = max([f for f in range(5, n + 1, 17)] or [n])
+                if _grid_up(want) > n:
+                    emit(f"— guide has {n} frames: --frames {want} → {fit} —")
+                    cmd[i] = str(fit)
             job["stage"] = "rendering"
             self.on_event("stage", job)
         pdir = DATA / "prompts"
         pdir.mkdir(parents=True, exist_ok=True)
         for flag in ("--prompt",):                  # @file is documented for --prompt only
-            if flag in cmd:
+            if flag in cmd and not cmd[cmd.index(flag) + 1].startswith("@"):
                 i = cmd.index(flag) + 1
                 f = pdir / f"{job['id']}{flag.replace('--', '_')}.txt"
                 f.write_text(cmd[i], encoding="utf-8")
                 cmd[i] = "@" + ascii_path(str(f), self.s)
         exe = Path(cmd[0])
+        env = tela_env()
+        preview = self.s.get("preview", "on") in (True, "on") and len(cmd) > 1 and cmd[1] == "render"
+        if preview:
+            if "--preview" not in cmd:
+                cmd[2:2] = ["--preview", "on"]
+            env.pop("NO_COLOR", None)
+            env.update(TELA_PREVIEW_PROTO="ansi", TERM="xterm-256color")
+            write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}", "rows": [],
+                           "state": "running"})
+            open_preview_window()
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
-                                     stdin=subprocess.DEVNULL, env=tela_env(),
+                                     stdin=subprocess.DEVNULL, env=env,
                                      cwd=str(exe.parent) if exe.is_file() else None)
-        _read_lines(self.proc.stdout, emit)
+        if preview:
+            _read_hud(self.proc.stdout, emit, job)
+        else:
+            _read_lines(self.proc.stdout, emit)
         rc = self.proc.wait()
         self.proc = None
         if rc != 0 and not job.get("cancel"):
-            job["error"] = "\n".join(tail[-8:]) or f"exit {rc}"
+            hud_txt = [t for t in job.pop("_hud_text", []) if t not in tail]
+            for t in hud_txt:
+                emit(t)
+            job["error"] = "\n".join(tail[-12:]) or f"exit {rc}"
+        if preview:
+            write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
+                           "rows": PREVIEW_LAST.get("rows", []), "state": "failed" if rc else "done",
+                           "out": job.get("out", "")})
         if job["plan"].get("prep"):
             Path(job["plan"]["prep"]["dst"]).unlink(missing_ok=True)      # temporary cropped guide
+            if job["plan"]["prep"].get("frame0"):
+                Path(job["plan"]["prep"]["frame0"]).unlink(missing_ok=True)
+
+    def _grab_frame0(self, pp: dict, emit) -> str:
+        """First frame of the cropped guide → PNG (reference for a Viggle edit without pictures)."""
+        ff = _ff_tool("ffmpeg", self.s)
+        r = subprocess.run([ff, "-y", "-v", "error", "-i", pp["dst"], "-frames:v", "1", pp["frame0"]],
+                           capture_output=True, text=True, creationflags=NOWIN)
+        if r.returncode != 0 or not Path(pp["frame0"]).is_file():
+            emit(r.stderr.strip()[-400:])
+            return ""
+        emit("— edit: first frame of the guide used as reference —")
+        return ascii_path(pp["frame0"], self.s) if os.name == "nt" else pp["frame0"]
 
     def _prep_guide(self, job: dict, emit) -> str:
         """Tela-H3-Studio step 1/2: ffmpeg centre-crop the guide to the output size at 24 fps (optional blur)."""

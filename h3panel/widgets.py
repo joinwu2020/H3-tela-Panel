@@ -309,48 +309,51 @@ class ModeForm(ttk.Frame):
         self.columnconfigure(1, weight=1)
         self._build()
         self.load_state()
+        if hasattr(self, "adv"):
+            self._toggle_adv(init=True)                # summary of the loaded values
         if "variant" in self.widgets:                  # Viggle Remake: swap / edit picks the matching checkpoint
             self.widgets["variant"].trace_add("write", lambda *_: self._match_variant())
 
     # ---- build
-    def _label(self, row: int, key: str) -> None:
-        ttk.Label(self, text=self.t("f_" + key)).grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=3)
+    def _label(self, row: int, key: str, parent=None) -> None:
+        ttk.Label(parent or self, text=self.t("f_" + key)).grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=3)
 
-    def _field(self, row: int, f: dict) -> None:
+    def _field(self, row: int, f: dict, parent=None) -> None:
+        parent = parent or self
         key, typ = f["key"], f["type"]
-        self._label(row, key)
+        self._label(row, key, parent)
         hint_key = f"h_{self.mode}_{key}"
         if hint_key in self.t.base:                    # optional grey hint to the right of the widget
-            ttk.Label(self, text=self.t(hint_key), foreground="#888").grid(row=row, column=1, sticky="e", padx=(0, 4))
+            ttk.Label(parent, text=self.t(hint_key), foreground="#888").grid(row=row, column=1, sticky="e", padx=(0, 4))
         if typ == "combo":
             var = tk.StringVar(value=str(f.get("default", "")))
-            w = ttk.Combobox(self, textvariable=var, values=f.get("options", []), state="readonly", width=12)
+            w = ttk.Combobox(parent, textvariable=var, values=f.get("options", []), state="readonly", width=12)
             w.grid(row=row, column=1, sticky="w", pady=3)
             self.widgets[key] = var
         elif typ in ("int", "float"):
             var = tk.StringVar(value=str(f.get("default", "")))
             inc = 1 if typ == "int" else 0.5
-            w = ttk.Spinbox(self, textvariable=var, from_=f.get("min", 0), to=f.get("max", 9999), increment=inc, width=12)
+            w = ttk.Spinbox(parent, textvariable=var, from_=f.get("min", 0), to=f.get("max", 9999), increment=inc, width=12)
             w.grid(row=row, column=1, sticky="w", pady=3)
             self.widgets[key] = var
         elif typ == "check":
             var = tk.BooleanVar(value=bool(f.get("default")))
-            ttk.Checkbutton(self, variable=var, text=self.t("f_" + key + "_hint")).grid(row=row, column=1, sticky="w")
+            ttk.Checkbutton(parent, variable=var, text=self.t("f_" + key + "_hint")).grid(row=row, column=1, sticky="w")
             self.widgets[key] = var
         elif typ == "files":
-            w = FileList(self, f.get("kind", "image"), self.t)
+            w = FileList(parent, f.get("kind", "image"), self.t)
             w.grid(row=row, column=1, sticky="ew", pady=3)
             self.widgets[key] = w
         elif typ == "file":
-            w = FileField(self, f.get("kind", "image"), self.t)
+            w = FileField(parent, f.get("kind", "image"), self.t)
             w.grid(row=row, column=1, sticky="ew", pady=3)
             self.widgets[key] = w
         elif typ == "text":
             var = tk.StringVar()
             if hint_key in self.t.base:                # leave room for the hint on the right
-                ttk.Entry(self, textvariable=var, width=40).grid(row=row, column=1, sticky="w", pady=3)
+                ttk.Entry(parent, textvariable=var, width=40).grid(row=row, column=1, sticky="w", pady=3)
             else:
-                ttk.Entry(self, textvariable=var).grid(row=row, column=1, sticky="ew", pady=3)
+                ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", pady=3)
             self.widgets[key] = var
 
     def _build(self) -> None:
@@ -387,13 +390,31 @@ class ModeForm(ttk.Frame):
         self.loras = LoraList(self, self.t)
         self.loras.grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
         r += 1
-        for f in self.spec["fields"]:
+        # materials stay visible; every other option sits in a fold-away box so the file lists and the prompt
+        # get the room (open / closed is remembered per tab)
+        keep = lambda f: f["type"] in ("files", "file") or f["key"] == "variant"   # noqa: E731  (swap / edit stays visible)
+        mats = [f for f in self.spec["fields"] if keep(f)]
+        opts = [f for f in self.spec["fields"] if not keep(f)]
+        for f in mats:
             self._field(r, f)
+            self.rowconfigure(r, weight=1 if f["type"] == "files" else 0)
+            r += 1
+        if opts:
+            self.adv_open = tk.BooleanVar(value=bool(self.app.settings.get("fold_open_" + self.mode, False)))
+            self.adv_btn = ttk.Button(self, command=self._toggle_adv, style="Toolbutton")
+            self.adv_btn.grid(row=r, column=0, columnspan=3, sticky="w", pady=(4, 2))
+            r += 1
+            self.adv = ttk.Frame(self)
+            self.adv.columnconfigure(1, weight=1)
+            self.adv_row = r
+            for i, f in enumerate(opts):
+                self._field(i, f, self.adv)
+            self._toggle_adv(init=True)
             r += 1
         self._label(r, "prompt")
         pf = ttk.Frame(self)
         pf.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=3)
-        self.prompt = tk.Text(pf, height=9, wrap="word", undo=True, font=("Microsoft JhengHei UI", 10))
+        self.prompt = tk.Text(pf, height=12, wrap="word", undo=True, font=("Microsoft JhengHei UI", 10))
         sb = ttk.Scrollbar(pf, command=self.prompt.yview)
         self.prompt.configure(yscrollcommand=sb.set)
         self.prompt.pack(side="left", fill="both", expand=True)
@@ -427,6 +448,34 @@ class ModeForm(ttk.Frame):
         ttk.Button(bf, text=self.t("show_cmd"), command=self.show_cmd).pack(side="right", padx=6)
         ttk.Button(bf, text=self.t("reset_form"), command=self.reset).pack(side="left")
         self.refresh_models()
+
+    def _summary(self) -> str:
+        """One-line summary of the folded options, e.g. 'auto · 0.57 · forced'."""
+        bits = []
+        for f in self.spec["fields"]:
+            if f["type"] in ("files", "file") or f["key"] in ("variant",) or f["key"] not in self.widgets:
+                continue
+            try:
+                v = self.widgets[f["key"]].get()
+            except Exception:  # noqa: BLE001
+                continue
+            if f["type"] == "check":
+                v = "✓" if v else ""
+            if str(v).strip() not in ("", "0", "0.0"):
+                bits.append(f"{self.t('f_' + f['key'])} {v}" if f["type"] in ("int", "float", "check", "text") else str(v))
+        return " · ".join(bits)[:150]
+
+    def _toggle_adv(self, init: bool = False) -> None:
+        if not init:
+            self.adv_open.set(not self.adv_open.get())
+            self.app.settings["fold_open_" + self.mode] = self.adv_open.get()
+            self.app.settings.save()
+        if self.adv_open.get():
+            self.adv.grid(row=self.adv_row, column=0, columnspan=3, sticky="ew")
+            self.adv_btn.configure(text="▾ " + self.t("adv_options"))
+        else:
+            self.adv.grid_remove()
+            self.adv_btn.configure(text="▸ " + self.t("adv_options") + "    " + self._summary())
 
     # ---- models
     def refresh_models(self, force: bool = False) -> None:
@@ -574,6 +623,11 @@ class ModeForm(ttk.Frame):
         msg = str(e)
         if msg.startswith("err_preset_lora:"):
             msg = self.t("err_preset_lora", name=msg.split(":", 1)[1])
+        elif msg.startswith("err_pins_count:"):
+            _, n, m = msg.split(":")
+            msg = self.t("err_pins_count", n=n, m=m)
+        elif msg.startswith("err_pins_range:"):
+            msg = self.t("err_pins_range", f=int(msg.split(":")[1]) - 1)
         else:
             msg = self.t(msg)
         messagebox.showerror(self.t("app_title"), msg, parent=self)
@@ -600,8 +654,11 @@ class ModeForm(ttk.Frame):
     def _enhanced(self, brief: str, text: str, err) -> None:
         self.enh_btn.configure(state="normal")
         if err is not None or not text:
-            key = str(err) if err else "enhance_empty"
+            args = getattr(err, "args", ()) if err else ()
+            key = str(args[0]) if args else (str(err) if err else "enhance_empty")
             msg = self.t(key) if key in self.t.base else f"{type(err).__name__}: {err}"
+            if key in self.t.base and len(args) > 1:            # e.g. llama-server log tail
+                msg += "\n\n" + str(args[1])[-1500:]
             self.enh_msg.configure(text=self.t("enhance_failed"), foreground="#c00")
             messagebox.showerror(self.t("enhance"), msg, parent=self)
             return

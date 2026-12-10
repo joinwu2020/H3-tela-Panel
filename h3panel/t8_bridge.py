@@ -305,7 +305,9 @@ def remake_system_prompt(values: dict[str, Any]) -> str:
         return ("You are a video editing prompt engineer for Viggle Remake (sfumato-ai/tela). "
                 f"{extra}Rewrite the user's video edit instruction into a clear, concise English instruction "
                 "describing the exact visual edit while preserving camera motion, lighting consistency, and any "
-                "<Picture N> / <Video 1> tags. Output ONLY the prompt text with no markdown fences.")
+                "<Picture N> / <Video 1> tags. Refer to the source as <Video 1>. State plainly what changes and what "
+                "must stay exactly as in <Video 1> (the person's identity, face, makeup, hair, outfit, body motion and "
+                "timing, camera movement) unless the user asks to change it. Output ONLY the prompt text with no markdown fences.")
     type_hint = {
         "cartoon_3d": "The character is a 3D cartoon/chibi mascot: preserve original head-to-body ratio and compact cartoon proportions. ",
         "anime": "The character is a stylized anime character: keep anime facial proportions, hair, outfit and shading. ",
@@ -321,7 +323,129 @@ def remake_system_prompt(values: dict[str, Any]) -> str:
             f"repeating the same actions. {bg} Output ONLY the prompt.")
 
 
-def _chat_direct(system: str, user: str, s: dict) -> str:
+def _user_content(user: str, images: list[str]):
+    """Text + optional pictures (<Picture N>) as OpenAI vision content."""
+    if not images:
+        return user
+    import base64
+    import mimetypes
+    content = [{"type": "text", "text": user}]
+    for i, p in enumerate(images, 1):
+        mime = mimetypes.guess_type(p)[0] or "image/png"
+        b64 = base64.b64encode(Path(p).read_bytes()).decode()
+        content += [{"type": "text", "text": f"<Picture {i}>:"},
+                    {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{b64}"}}]
+    return content
+
+
+def _find_gguf(name: str, s: dict) -> str:
+    """Settings may hold a bare file name (the T8 node looks it up in ComfyUI/models/LLM): find the real file."""
+    name = str(name or "").strip().strip('"')
+    if not name or Path(name).is_file():
+        return name
+    roots = []
+    if s.get("models_dir"):
+        md = Path(s["models_dir"])
+        roots += [md / "LLM", md / "llm", md]
+    if s.get("t8_llama_server"):                    # …/ComfyUI/custom_nodes/<T8>/runtime/llama-xxx/llama-server.exe
+        for up in Path(str(s["t8_llama_server"]).strip('"')).parents:
+            if (up / "models" / "LLM").is_dir():
+                roots.append(up / "models" / "LLM")
+                break
+    nd = find_node_dir(s)
+    if nd:
+        n = Path(nd)
+        roots += [n.parent.parent / "models" / "LLM", n / "models", n]
+    base = Path(name).name
+    for r in roots:
+        if (r / base).is_file():
+            return str(r / base)
+    for r in roots[:2]:
+        if r.is_dir():
+            hit = next(iter(r.rglob(base)), None)
+            if hit:
+                return str(hit)
+    return name
+
+
+def _local_chat(system: str, user: str, s: dict, images: list[str]) -> str:
+    """Start llama-server (Settings → T8 local GGUF / mmproj / extra args), ask once, then stop it
+    (same on-demand behaviour as the T8 node, but with our own system prompt)."""
+    import shlex
+    import socket
+    import subprocess
+    import time
+    import urllib.request
+    if not s.get("t8_local_model"):
+        raise T8Error("t8_no_gguf")
+    p = str(s.get("t8_llama_server") or "").strip().strip('"')
+    exe = Path(p) if p else None
+    if exe is not None and exe.is_dir():
+        exe = next((exe / n for n in ("llama-server.exe", "llama-server") if (exe / n).is_file()), None)
+    if exe is None or not exe.is_file():
+        import shutil
+        w = shutil.which("llama-server")
+        if not w:
+            raise T8Error("t8_no_llama_server")
+        exe = Path(w)
+    with socket.socket() as so:
+        so.bind(("127.0.0.1", 0))
+        port = so.getsockname()[1]
+    model = _find_gguf(s["t8_local_model"], s)
+    if not Path(model).is_file():
+        raise T8Error("t8_gguf_missing", model)
+    mmproj = _find_gguf(s.get("t8_local_mmproj") or "", s)
+    cmd = [str(exe), "-m", model, "--host", "127.0.0.1", "--port", str(port), "--alias", "h3panel"]
+    use_img = bool(images and mmproj and Path(mmproj).is_file())
+    if use_img:
+        cmd += ["--mmproj", mmproj]
+    extra = [t.strip('"') for t in shlex.split(str(s.get("t8_llama_args") or ""), posix=(os.name != "nt"))]
+    given = {t.split("=", 1)[0] for t in extra if t.startswith("-")}
+    # defaults like the T8 node's own launch: without -c llama-server reserves the model's full training
+    # context (262k for Qwen) and dies out of memory at start
+    for names, val in ((("-c", "--ctx-size"), ["-c", "16384"]), (("-ngl", "--n-gpu-layers", "--gpu-layers"), ["-ngl", "999"]),
+                       (("--jinja", "--no-jinja"), ["--jinja"])):
+        if not given & set(names):
+            cmd += val
+    cmd += extra
+    flags = 0x08000000 if os.name == "nt" else 0
+    from . import core as _core
+    logf = _core.DATA / "llama_server_last.log"
+    logf.parent.mkdir(parents=True, exist_ok=True)
+    lf = open(logf, "w", encoding="utf-8", errors="replace")
+    lf.write(" ".join(cmd) + "\n\n")
+    lf.flush()
+    env = dict(os.environ, PATH=str(exe.parent) + os.pathsep + os.environ.get("PATH", ""))
+    proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                            creationflags=flags, cwd=str(exe.parent), env=env)
+    try:
+        t0 = time.time()
+        while True:
+            if proc.poll() is not None:
+                lf.flush()
+                tail = logf.read_text(encoding="utf-8", errors="replace").splitlines()
+                raise T8Error("t8_llama_exit", "\n".join(tail[:1] + ["…"] + tail[-12:]))
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3) as r:
+                    if r.status == 200:
+                        break
+            except Exception:  # noqa: BLE001
+                pass
+            if time.time() - t0 > 900:
+                raise T8Error("t8_llama_timeout")
+            time.sleep(1)
+        loc = dict(s, t8_api_base=f"http://127.0.0.1:{port}/v1", t8_api_model="h3panel", t8_api_key="sk-local")
+        return _chat_direct(system, user, loc, images if use_img else [])
+    finally:
+        lf.close()
+        proc.terminate()
+        try:
+            proc.wait(timeout=15)
+        except Exception:  # noqa: BLE001
+            proc.kill()
+
+
+def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = None) -> str:
     """Plain OpenAI-compatible chat call to the T8 API settings (base / model / key / extra JSON)."""
     import json as _json
     import urllib.request
@@ -329,8 +453,8 @@ def _chat_direct(system: str, user: str, s: dict) -> str:
     if not base:
         raise T8Error("t8_no_api")
     url = base if base.endswith("/chat/completions") else (base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))
-    body = {"model": s.get("t8_api_model") or "", "temperature": 0.35,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    body = {"model": s.get("t8_api_model") or "", "temperature": 0.35, "max_tokens": 3000,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images or [])}]}
     raw = str(s.get("t8_api_extra") or "").strip()
     if raw:
         try:
@@ -355,9 +479,15 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     brief = str(values.get("prompt") or "").strip()
     if not brief:
         raise T8Error("err_prompt")
-    if mode == "remake" and s.get("t8_source") != "local":
-        # Studio v0.4.8 swap / edit templates, sent straight to the configured API
-        return _chat_direct(remake_system_prompt(values), brief, s)
+    if mode == "remake":
+        # Viggle swap / edit: Tela-H3-Studio v0.4.8 system prompts, not the T8 node (T8 only knows generation tasks).
+        # API → straight call; local → on-demand llama-server with the same GGUF / mmproj / args.
+        pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:9]
+        user = f"Notes: {brief}\nWrite the prompt."
+        with _LOCK:
+            if s.get("t8_source") == "local":
+                return _local_chat(remake_system_prompt(values), user, s, pics)
+            return _chat_direct(remake_system_prompt(values), user, s, pics)
     with _LOCK:
         _CUR.clear()
         _CUR.update(s)
@@ -401,8 +531,12 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
             if values.get("last"):
                 kw["last_frame"] = _image(values["last"])
         if mode == "remake":                       # Viggle Remake = reference generation on a guide video
-            kw["task_type"] = labels.get("Ref2VA", "Ref2VA")
-            kw["reference_images"] = _refs(values.get("pics") or [], 9)
+            pics = values.get("pics") or []
+            if pics:                               # T8's Ref2VA refuses to run without a picture
+                kw["task_type"] = labels.get("Ref2VA", "Ref2VA")
+                kw["reference_images"] = _refs(pics, 9)
+            else:                                  # edit / RefMod-only swap: text rewrite with the same rules
+                kw["task_type"] = labels.get("T2VA", "T2VA")
             kw["reference_context"] = remake_system_prompt(values)          # same rules as the API path
         if mode == "ref":
             kw["reference_images"] = _refs(values.get("pics") or [], 9)

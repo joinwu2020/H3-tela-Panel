@@ -1,0 +1,120 @@
+# -*- coding: utf-8 -*-
+"""H3 Panel live preview window (own process).
+
+Started by H3 Panel when a `tela render --preview on` job begins. It only reads data/preview/current.json
+(written by the panel) a few times per second and draws the low-resolution frame tela sends while sampling,
+so you can see early whether the video is going the right way. Closing it never affects the panel or the job.
+"""
+import json
+import os
+import subprocess
+import sys
+import tkinter as tk
+from pathlib import Path
+from tkinter import ttk
+
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from h3panel.hud import segments  # noqa: E402
+
+FILE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "data" / "preview" / "current.json"
+
+
+def _lang() -> dict:
+    try:
+        s = json.loads((ROOT / "data" / "settings.json").read_text(encoding="utf-8"))
+        loc = json.loads((ROOT / "locales" / f"{s.get('language') or 'zh-TW'}.json").read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        loc = {}
+    base = {"pv_title": "tela preview", "pv_wait": "Waiting for tela preview…", "pv_running": "Rendering",
+            "pv_done": "Done", "pv_failed": "Failed", "pv_open": "Open output", "pv_top": "Always on top",
+            "pv_zoom": "Size"}
+    return {k: loc.get(k, v) for k, v in base.items()}
+
+
+class Preview:
+    def __init__(self) -> None:
+        self.t = _lang()
+        self.root = tk.Tk()
+        self.root.title(self.t["pv_title"])
+        self.geo_file = FILE.parent / "window.json"
+        try:
+            g = json.loads(self.geo_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            g = {}
+        self.root.geometry(g.get("geometry") or "700x440")
+        self.root.protocol("WM_DELETE_WINDOW", self.close)
+        self.root.configure(bg="#0b0f17")
+        bar = ttk.Frame(self.root, padding=4)
+        bar.pack(fill="x")
+        self.info = ttk.Label(bar, text=self.t["pv_wait"])
+        self.info.pack(side="left")
+        self.top = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text=self.t["pv_top"], variable=self.top,
+                        command=lambda: self.root.attributes("-topmost", self.top.get())).pack(side="right")
+        self.zoom = tk.IntVar(value=int(g.get("zoom") or 9))
+        ttk.Spinbox(bar, from_=3, to=14, width=3, textvariable=self.zoom, command=self.redraw).pack(side="right")
+        ttk.Label(bar, text=self.t["pv_zoom"]).pack(side="right", padx=(8, 2))
+        self.open_btn = ttk.Button(bar, text=self.t["pv_open"], command=self.open_out, state="disabled")
+        self.open_btn.pack(side="right", padx=6)
+        self.txt = tk.Text(self.root, bg="#0b0f17", fg="#cbd5e1", bd=0, highlightthickness=0, wrap="none",
+                           font=("Consolas", 6), state="disabled", cursor="arrow")
+        self.txt.pack(fill="both", expand=True)
+        self.root.attributes("-topmost", True)
+        self.tags: set[str] = set()
+        self.mtime = 0.0
+        self.data: dict = {}
+        self.root.after(200, self.poll)
+
+    def poll(self) -> None:
+        try:
+            m = FILE.stat().st_mtime
+            if m != self.mtime:
+                self.mtime = m
+                self.data = json.loads(FILE.read_text(encoding="utf-8"))
+                self.redraw()
+        except (OSError, ValueError):
+            pass
+        self.root.after(300, self.poll)
+
+    def redraw(self) -> None:
+        d = self.data
+        state = d.get("state", "")
+        self.info.configure(text=f"{self.t.get('pv_' + state, state)} · {d.get('title', '')}" if d else self.t["pv_wait"])
+        self.open_btn.configure(state="normal" if state == "done" and d.get("out") else "disabled")
+        try:
+            size = max(3, min(14, int(self.zoom.get())))
+        except (tk.TclError, ValueError):
+            size = 6
+        self.txt.configure(font=("Consolas", size), state="normal")
+        self.txt.delete("1.0", "end")
+        for row in d.get("rows") or []:
+            for text, fg, bg in segments(row):
+                tag = f"c{fg[1:] or 'x'}_{bg[1:] or 'x'}"
+                if tag not in self.tags:
+                    self.txt.tag_configure(tag, foreground=fg or "#cbd5e1", background=bg or "#0b0f17")
+                    self.tags.add(tag)
+                self.txt.insert("end", text, tag)
+            self.txt.insert("end", "\n")
+        self.txt.configure(state="disabled")
+
+    def close(self) -> None:
+        """Remember size, position and text size for the next time."""
+        try:
+            self.geo_file.write_text(json.dumps({"geometry": self.root.geometry(), "zoom": int(self.zoom.get())}),
+                                     encoding="utf-8")
+        except (OSError, tk.TclError, ValueError):
+            pass
+        self.root.destroy()
+
+    def open_out(self) -> None:
+        p = self.data.get("out", "")
+        if p and Path(p).exists():
+            if os.name == "nt":
+                os.startfile(p)  # noqa: S606
+            else:
+                subprocess.Popen(["xdg-open", p])
+
+
+if __name__ == "__main__":
+    Preview().root.mainloop()

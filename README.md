@@ -324,8 +324,16 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 
 ## 版本紀錄
 
+### 20261210-2
+- 每個生成分頁：素材（檔案）與提示詞之外的選項收進可折疊的「生成設定」（記住開合；收合時顯示目前值摘要），素材清單與提示詞框更大
+- 提示詞一律寫成 UTF-8 暫存 TXT，命令裡只出現 `--prompt @data/prompts/p_xxxx.txt`（「查看 tela 指令」也是）
+- 新增即時預覽視窗：render 引擎時自動加 `--preview on`（`TELA_PREVIEW_PROTO=ansi`），tela 取樣中的低解析度畫面顯示在獨立的 `preview_window.pyw` 視窗（獨立程序，關掉不影響主程式與任務）；預設 700×440，會記住位置、大小、字級；設定 → 生成預覽視窗 可關閉。serve 引擎沒有預覽
+- Viggle edit 不放參考圖時自動用引導影片第 1 幀當參考；新增「擷取首幀 → 生圖分頁」；swap / edit 選錯模型時自動切換；`--pins` 錯誤訊息講清楚數量與範圍
+- Viggle 分頁可掛自己的 LoRA（不加 `--lora none`）
+- Viggle 優化提示詞改用 Studio 的 swap / edit 系統提示（API 直接呼叫；本機自行啟動 llama-server，GGUF 只填檔名時會到 ComfyUI/models/LLM 找，帶 `-c 16384 -ngl 999 --jinja`，失敗時顯示 llama-server 日誌）
+
 ### 20261210-1
-- Viggle 換人 / 編輯改為與 [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/) 相同的流程（實測穩定）：
+- Viggle 換人 / 編輯改為與 Tela-H3-Studio v0.4.8 相同的流程（實測穩定）：
   - 第 1 步 FFmpeg 把引導影片置中裁切成輸出尺寸、對齊 24 fps（可選模糊原人物臉 / 全身），起始秒數與長度可設
   - 第 2 步 `tela render --quant dit=… --quant vae-video-dec=int8 --remake on --sampler euler --cfg 1.0 --knots <swap|edit> [--pins … --keyframe-until …] --ref 引導影片[:0.28mp] --ref 人物圖 --size WxH --pix-fmt yuv420p --prompt @UTF-8.txt`
   - 不帶任何 `--lora`；輸出尺寸走官方階梯（0.57 MP = 1024x576 / 576x1024）；引導解析度 auto（有 pins 或 ≤0.45 MP 用原尺寸）；音訊 auto（引導影片有聲音就 forced，否則 generate）

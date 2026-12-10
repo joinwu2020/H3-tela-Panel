@@ -17,7 +17,7 @@ SECTIONS = [
         ("tela_exe", "file"), ("models_dir", "dir"), ("output_dir", "dir"), ("input_dir", "dir"),
         ("text_encoder", "text"), ("vram_budget", "combo", ["auto", "16gb", "20gb", "24gb", "28gb"]),
         ("spark", "combo", ["on", "off"]), ("crf", "int"), ("extra_args", "text"),
-        ("engine", "combo", ["serve", "render"]), ("serve_idle_min", "int"), ("tela_port", "port"),
+        ("engine", "combo", ["serve", "render"]), ("preview", "combo", ["on", "off"]), ("serve_idle_min", "int"), ("tela_port", "port"),
     ]),
     ("sec_t8", [
         ("t8_node_dir", "dir"), ("t8_source", "combo", ["api", "local"]),
