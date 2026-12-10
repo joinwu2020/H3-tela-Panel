@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import importlib
 import inspect
+import re
 import os
 import sys
 import threading
@@ -295,11 +296,68 @@ def _call(fn, **kw):
 VIDEO_TASK = {"t2v": "T2VA", "ref": "Ref2VA"}
 
 
+def remake_system_prompt(values: dict[str, Any]) -> str:
+    """Viggle Remake swap / edit rewrite rules (ported from Tela-H3-Studio v0.4.8 /api/polish-prompt)."""
+    pics = values.get("pics") or []
+    extra = (f"Reference additional details from {', '.join(f'<Picture {i}>' for i in range(2, len(pics) + 1))}. "
+             if len(pics) > 1 else "")
+    if values.get("variant") == "edit":
+        return ("You are a video editing prompt engineer for Viggle Remake (sfumato-ai/tela). "
+                f"{extra}Rewrite the user's video edit instruction into a clear, concise English instruction "
+                "describing the exact visual edit while preserving camera motion, lighting consistency, and any "
+                "<Picture N> / <Video 1> tags. Output ONLY the prompt text with no markdown fences.")
+    type_hint = {
+        "cartoon_3d": "The character is a 3D cartoon/chibi mascot: preserve original head-to-body ratio and compact cartoon proportions. ",
+        "anime": "The character is a stylized anime character: keep anime facial proportions, hair, outfit and shading. ",
+    }.get(values.get("char_type"), "The character is a realistic human: keep concrete face, hair and clothing fabric traits. ")
+    bg = "Preserve the scene background, camera motion, and lighting from <Video 1>."
+    if values.get("prompt_style") == "h3_6section":
+        return ("You are the official MiniMax-H3 Ref2VA character-swap prompt engineer. "
+                "Rewrite into the exact 6-section English H3 Ref2VA format:\n"
+                "subject_definitions:\nsummary:\nretention_analysis:\ndetailed_description:\noverall_soundscape:\nnon_diegetic_music:\n"
+                f"{type_hint}{extra}Replace the main person with <Subject 1> from <Picture 1>. {bg} Output ONLY the prompt.")
+    return ("You are the official prompt engineer for sfumato-ai/tela character swap. "
+            f"{type_hint}{extra}Start with 'Replace the main person in <Video 1> with the character from <Picture 1>', "
+            f"repeating the same actions. {bg} Output ONLY the prompt.")
+
+
+def _chat_direct(system: str, user: str, s: dict) -> str:
+    """Plain OpenAI-compatible chat call to the T8 API settings (base / model / key / extra JSON)."""
+    import json as _json
+    import urllib.request
+    base = str(s.get("t8_api_base") or "").strip().rstrip("/")
+    if not base:
+        raise T8Error("t8_no_api")
+    url = base if base.endswith("/chat/completions") else (base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))
+    body = {"model": s.get("t8_api_model") or "", "temperature": 0.35,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+    raw = str(s.get("t8_api_extra") or "").strip()
+    if raw:
+        try:
+            body.update(_json.loads(raw))
+        except ValueError:
+            raise T8Error("t8_bad_extra")
+    rq = urllib.request.Request(url, data=_json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
+                                headers={"Content-Type": "application/json",
+                                         "Authorization": "Bearer " + (s.get("t8_api_key") or "sk-local")})
+    with urllib.request.urlopen(rq, timeout=180) as r:
+        data = _json.loads(r.read().decode("utf-8", "replace"))
+    text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
+    text = re.sub(r"(?s)<think>.*?</think>", "", text).strip()
+    text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
+    if not text:
+        raise T8Error("t8_empty")
+    return text
+
+
 def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     """mode = img / t2v / fl / ref (the H3 Panel tabs). Returns the enhanced prompt text."""
     brief = str(values.get("prompt") or "").strip()
     if not brief:
         raise T8Error("err_prompt")
+    if mode == "remake" and s.get("t8_source") != "local":
+        # Studio v0.4.8 swap / edit templates, sent straight to the configured API
+        return _chat_direct(remake_system_prompt(values), brief, s)
     with _LOCK:
         _CUR.clear()
         _CUR.update(s)
@@ -345,9 +403,7 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
         if mode == "remake":                       # Viggle Remake = reference generation on a guide video
             kw["task_type"] = labels.get("Ref2VA", "Ref2VA")
             kw["reference_images"] = _refs(values.get("pics") or [], 9)
-            kw["reference_context"] = ("<Video 1> 是要改造的引導影片（動作、鏡頭、構圖照原片）；"
-                                       + ("<Picture N> 是要換上的人物。" if values.get("variant", "swap") == "swap"
-                                          else "依提示詞編輯影片內容。"))
+            kw["reference_context"] = remake_system_prompt(values)          # same rules as the API path
         if mode == "ref":
             kw["reference_images"] = _refs(values.get("pics") or [], 9)
             if values.get("video"):

@@ -125,8 +125,11 @@ def reveal(p: str) -> None:
 INITIAL_DIR = {"path": ""}      # set from Settings → input_dir
 
 
-def _initial() -> dict:
-    d = INITIAL_DIR["path"]
+REFMOD_DIR = {"path": ""}       # models/refmods (set by the app)
+
+
+def _initial(kind: str = "") -> dict:
+    d = REFMOD_DIR["path"] if kind == "refmod" and REFMOD_DIR["path"] else INITIAL_DIR["path"]
     return {"initialdir": d} if d and Path(d).is_dir() else {}
 
 
@@ -163,7 +166,7 @@ class FileList(ttk.Frame):
         self._render()
 
     def add(self) -> None:
-        self.extend(list(filedialog.askopenfilenames(filetypes=_types(self.kind, self.t), **_initial())))
+        self.extend(list(filedialog.askopenfilenames(filetypes=_types(self.kind, self.t), **_initial(self.kind))))
 
     def remove(self) -> None:
         for i in reversed(self.lb.curselection()):
@@ -217,7 +220,7 @@ class FileField(ttk.Frame):
         enable_drop(e, lambda ps: self.var.set(ps[0].strip()) if ps else None)
 
     def browse(self) -> None:
-        p = filedialog.askopenfilename(filetypes=_types(self.kind, self.t), **_initial())
+        p = filedialog.askopenfilename(filetypes=_types(self.kind, self.t), **_initial(self.kind))
         if p:
             self.var.set(p)
 

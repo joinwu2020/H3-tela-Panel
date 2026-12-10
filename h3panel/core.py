@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261210"
+PANEL_VERSION = "20261210-1"
 import hashlib
 import json
 import os
@@ -187,6 +187,140 @@ def probe_duration(path: str, s: "Settings | None" = None) -> float:
     return 0.0
 
 
+# Official 32-multiple video ladder (same as Tela-H3-Studio v0.4.8), incl. Viggle Remake 480p / 0.57 MP
+VIDEO_SIZE_MAP: dict[str, dict[str, str]] = {
+    "0.38": {"16:9": "832x480", "9:16": "480x832", "4:3": "704x544", "3:4": "544x704", "1:1": "608x608"},
+    "0.5": {"16:9": "928x544", "9:16": "544x928", "4:3": "832x608", "3:4": "608x832", "1:1": "704x704"},
+    "0.57": {"16:9": "1024x576", "9:16": "576x1024", "4:3": "864x640", "3:4": "640x864", "1:1": "768x768"},
+    "0.7": {"16:9": "1120x640", "9:16": "640x1120", "4:3": "960x736", "3:4": "736x960", "1:1": "832x832"},
+    "0.98": {"16:9": "1312x736", "9:16": "736x1312", "4:3": "1152x864", "3:4": "864x1152", "1:1": "992x992"},
+}
+
+
+def _ff_tool(name: str, s: "Settings | None" = None) -> str:
+    cands = [shutil.which(name) or ""]
+    if s is not None:
+        cands.append(str(Path(tela_exe(s)).parent / (name + (".exe" if os.name == "nt" else ""))))
+    return next((c for c in cands if c and Path(c).exists()), "")
+
+
+def probe_video(path: str, s: "Settings | None" = None) -> dict:
+    """{w, h, duration, has_audio} via ffprobe (rotation aware); zeros when unknown."""
+    res = {"w": 0, "h": 0, "duration": 0.0, "has_audio": False}
+    exe = _ff_tool("ffprobe", s)
+    if not exe:
+        return res
+    try:
+        r = subprocess.run([exe, "-v", "error", "-show_entries",
+                            "stream=codec_type,width,height:stream_tags=rotate:stream_side_data=rotation:format=duration",
+                            "-of", "json", path], capture_output=True, text=True, timeout=30, creationflags=NOWIN,
+                           encoding="utf-8", errors="replace")
+        d = json.loads(r.stdout or "{}")
+    except Exception:  # noqa: BLE001
+        return res
+    for st in d.get("streams", []):
+        if st.get("codec_type") == "audio":
+            res["has_audio"] = True
+        if st.get("codec_type") == "video" and not res["w"]:
+            w, h = int(st.get("width") or 0), int(st.get("height") or 0)
+            rot = str((st.get("tags") or {}).get("rotate") or "")
+            for sd in st.get("side_data_list") or []:
+                rot = str(sd.get("rotation", rot))
+            if rot.lstrip("-") in ("90", "270"):
+                w, h = h, w
+            res["w"], res["h"] = w, h
+    try:
+        res["duration"] = float((d.get("format") or {}).get("duration") or 0)
+    except ValueError:
+        pass
+    return res
+
+
+def nearest_aspect(w: int, h: int) -> str:
+    if not w or not h:
+        return "9:16"
+    r = w / h
+    return min(("16:9", "9:16", "4:3", "3:4", "1:1"), key=lambda a: abs(ratio_value(a) - r))
+
+
+def swap_prompt_template(desc: str, *, char_type: str = "realistic", style: str = "concise", keep_audio: bool = True,
+                         extra_count: int = 0, turnaround: bool = False) -> str:
+    """Character-swap prompt template (ported from Tela-H3-Studio v0.4.8 _build_swap_prompt)."""
+    has_desc = bool(desc.strip())
+    desc = desc.strip() or "the character"
+    target = "the main person"
+    lead = {"cartoon_3d": "the 3D cartoon character", "anime": "the anime character"}.get(char_type, "the character")
+    turn = (" (which is a multi-view character turnaround sheet of a single character; render only ONE character)"
+            if turnaround else "")
+    tags = ", ".join(f"<Picture {i}>" for i in range(2, extra_count + 2))
+    extra = f", incorporating details from {tags}," if tags else ","
+    if char_type == "cartoon_3d":
+        kept = ("the 3D cartoon design, head-to-body proportions, limb length, surface texture and expression style "
+                "from <Picture 1> are retained, without stretching into human proportions")
+        tail = " onto its original compact cartoon body"
+    elif char_type == "anime":
+        kept, tail = "the anime character design, facial style, hair, outfit and stylized proportions from <Picture 1> are retained", ""
+    else:
+        kept, tail = "the face, hairstyle and outfit from <Picture 1> are retained", ""
+    others = "other people, scene background, camera movement and lighting"
+    if style == "h3_6section":
+        L = ["subject_definitions:", f"<Subject 1> is {lead} {desc} from <Picture 1>{turn}."]
+        L += [f"<Picture {i}> provides supplementary outfit/prop/scene details for <Subject 1>." for i in range(2, extra_count + 2)]
+        L += [f"<Subject 2> is {target} in <Video 1>, the one being replaced.",
+              f"<Subject 3> is everything else in <Video 1>: the {others}.",
+              "<Video 1> is the source video for the target video edit."]
+        if keep_audio:
+            L.append("<Audio 1> is the synchronized audio track of <Video 1> and is reused in the target video.")
+        L += ["", "summary:",
+              f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] The target video is an edited "
+              "version of <Video 1>. <Subject 2> is fully replaced by <Subject 1>, who stands in the same position and "
+              "performs the same actions. Everything else in <Subject 3> stays as it is in <Video 1>.",
+              "", "retention_analysis:",
+              f"<Subject 1> (appears in [Shot 1]): fully_preserved - {kept}.",
+              "<Subject 2> (position, actions and blocking): attribute_transfer - the exact position, posture, movements "
+              f"and timing of <Subject 2> are transferred onto <Subject 1>{tail}.",
+              f"<Subject 3> (appears in [Shot 1]): fully_preserved - the {others} stay exactly as in <Video 1>."]
+        if keep_audio:
+            L.append("<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's complete final audio track.")
+        L += ["", "detailed_description:",
+              f"[Shot 1] In the same framing as <Video 1>, <Subject 1> ({desc}) stands exactly where {target} stood and "
+              f"repeats the same actions with the same timing{extra} {target} is fully replaced by <Subject 1>. "
+              f"The {others} stay exactly as in <Video 1>.",
+              "", "overall_soundscape:",
+              "The audio of <Audio 1> continues unchanged throughout the video." if keep_audio else "Natural ambient sound matching the scene.",
+              "", "non_diegetic_music:", "N/A"]
+        return "\n".join(L)
+    if not has_desc:
+        return (f"Replace {target} in <Video 1> with the character shown in <Picture 1>{turn}{extra} keeping the exact face, "
+                "hairstyle, skin tone, and clothing from <Picture 1> consistent in every frame (never reverting to the "
+                f"original subject or a generic figure), repeating the same actions and timing, keeping the {others} from <Video 1>.")
+    return (f"Replace {target} in <Video 1> with a single character ({desc}) from <Picture 1>{turn}, with {kept} "
+            f"consistently in every frame{extra} repeating the same actions and timing, keeping the {others} from <Video 1>.")
+
+
+_COMPLETE_PROMPT_RE = re.compile(r"<Video\s+\d+>|<Audio\s+\d+>|^\s*(subject_definitions:|integrated_multimodal_description:)",
+                                 re.I | re.M)
+
+
+def is_complete_prompt(text: str) -> bool:
+    return bool(_COMPLETE_PROMPT_RE.search(text or ""))
+
+
+def refmod_specs(paths: list[str], strength: float, s: "Settings") -> list[str]:
+    """--refmod name[:strength]; files inside models/refmods go by name, others by (ASCII) path."""
+    out = []
+    rdir = (models_dir(s) / "refmods").resolve()
+    for p in paths or []:
+        pp = Path(p)
+        try:
+            name = pp.stem if pp.resolve().parent == rdir else ascii_path(str(pp), s).replace("\\", "/")
+        except OSError:
+            name = ascii_path(str(pp), s).replace("\\", "/")
+        st = max(0.0, min(1.0, float(strength if strength not in ("", None) else 1.0)))
+        out.append(name if abs(st - 1) < 1e-6 else f"{name}:{st:g}")
+    return out
+
+
 def frames_for(seconds: float) -> int:
     want = seconds * FPS - 0.5
     return next((v for v in VALID_FRAMES if v >= want), VALID_FRAMES[-1])
@@ -231,7 +365,7 @@ PRESETS: dict[str, list[dict[str, Any]]] = {
         {"id": "default"},
     ],
     "remake": [
-        {"id": "remake6", "preset": "viggle-remake"},     # tela --preset viggle-remake (6-step euler, forced audio)
+        {"id": "remake6"},          # euler / cfg 1 / Viggle knots / --remake on (as Tela-H3-Studio v0.4.8)
     ],
     "img": [
         {"id": "default"},
@@ -277,12 +411,22 @@ MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
     {"key": "variant", "type": "combo", "options": ["swap", "edit"], "default": "swap"},
     {"key": "guide", "type": "file", "kind": "video"},
     {"key": "pics", "type": "files", "kind": "image", "optional": True},
+    {"key": "refmods", "type": "files", "kind": "refmod", "optional": True},
+    {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1},
+    {"key": "char_type", "type": "combo", "options": ["realistic", "anime", "cartoon_3d"], "default": "realistic"},
+    {"key": "prompt_style", "type": "combo", "options": ["concise", "h3_6section"], "default": "concise"},
+    {"key": "start", "type": "float", "default": 0, "min": 0, "max": 3600},
     {"key": "seconds", "type": "float", "default": 0, "min": 0, "max": 60},
-    {"key": "guide_mp", "type": "combo", "options": ["0.28", "0.38", "0.57"], "default": "0.28"},
-    {"key": "out_mp", "type": "combo", "options": ["0.38", "0.57", "0.92"], "default": "0.57"},
-    {"key": "audio", "type": "combo", "options": ["forced", "generate", "none"], "default": "forced"},
+    {"key": "ratio", "type": "combo", "options": ["auto", "16:9", "9:16", "4:3", "3:4", "1:1"], "default": "auto"},
+    {"key": "out_mp", "type": "combo", "options": ["0.38", "0.5", "0.57", "0.7", "0.98"], "default": "0.57"},
+    {"key": "guide_mp", "type": "combo", "options": ["auto", "0.28", "0.38", "0.46", "1:1"], "default": "auto"},
+    {"key": "blur", "type": "combo", "options": ["none", "face", "full_body"], "default": "none"},
+    {"key": "audio", "type": "combo", "options": ["auto", "forced", "generate", "none"], "default": "auto"},
     {"key": "pins", "type": "text", "default": ""},
+    {"key": "keyframe_until", "type": "float", "default": 0.9, "min": 0, "max": 1},
 ]}
+MODES["ref"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "refmod", "optional": True})
+MODES["ref"]["fields"].insert(2, {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1})
 
 # Fields every mode has (rendered by the UI around the mode fields)
 COMMON_FIELDS = [
@@ -293,8 +437,9 @@ COMMON_FIELDS = [
     {"key": "prompt_neg", "type": "text"},
     {"key": "seed", "type": "int", "default": -1, "min": -1, "max": 2**31 - 1},
 ]
-EXT = {"image": (".png", ".jpg", ".jpeg", ".webp", ".bmp"), "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"),
+EXT = {"refmod": (".safetensors",), "image": (".png", ".jpg", ".jpeg", ".webp", ".bmp"), "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"),
        "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
+EXT["media"] = EXT["image"] + EXT["video"] + EXT["audio"]
 
 
 def default_values(mode: str) -> dict[str, Any]:
@@ -456,7 +601,7 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
     profile = what tela loads at start (checkpoint, LoRAs) -> changing it restarts `tela serve`.
     req     = the per-job JSON for POST /render (also turned into `tela render` flags).
     """
-    if not str(v.get("prompt") or "").strip():
+    if not str(v.get("prompt") or "").strip() and not MODES[mode].get("remake"):
         raise JobError("err_prompt")
     ck = v.get("checkpoint") or ""
     if not Path(ck).is_file():
@@ -486,28 +631,73 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
     if opts:
         req["options"] = opts
 
+    prep = None
     if spec.get("remake"):
+        # Mirrors Tela-H3-Studio v0.4.8: the guide is re-encoded first (center crop to the output size, 24 fps),
+        # then: render --quant dit=… --quant vae-video-dec=int8 --remake on [--pins … --keyframe-until …]
+        #        --spark on --sampler euler --cfg 1.0 --knots <swap|edit> [--refmod …] --ref guide[:mp] --ref pics…
+        #        --size WxH --audio … --crf … --pix-fmt yuv420p --seed … --prompt @utf8.txt -o …
         guide = v.get("guide") or ""
         if not guide or not Path(guide).is_file():
             raise JobError("err_remake_guide")
         pics = v.get("pics") or []
-        if v.get("variant", "swap") == "swap" and not pics:
+        rms = refmod_specs(v.get("refmods") or [], v.get("refmod_strength", 1.0), s)
+        edit = v.get("variant") == "edit"
+        if not edit and not pics and not rms:
             raise JobError("err_remake_pics")
-        secs = float(v.get("seconds") or 0) or probe_duration(guide, s)
+        meta = probe_video(guide, s)
+        start = max(0.0, float(v.get("start") or 0))
+        if meta["duration"] and start >= meta["duration"]:
+            start = 0.0
+        secs = float(v.get("seconds") or 0) or max(0.0, (meta["duration"] or probe_duration(guide, s)) - start)
         if not secs:
             raise JobError("err_remake_seconds")
-        # official: tela render --preset viggle-remake --checkpoint … --ref guide.mp4:0.28mp --ref sheet.png
-        #           --size 0.57mp --frames N [--knots <edit knots>] [--pins 12,184] --prompt @file -o …
-        req.update(frames=max(1, round(secs * FPS)), size=f"{v.get('out_mp') or '0.57'}mp",
-                   audio=v.get("audio") or "forced", crf=int(s.get("crf") or 12))
-        req["refs"] = [f"{A(guide)}:{v.get('guide_mp') or '0.28'}mp"] + [A(p) for p in pics]
-        opts = ["knots=" + K_REMAKE_EDIT] if v.get("variant") == "edit" else []   # swap knots = preset default
+        ratio = v.get("ratio") or "auto"
+        if ratio == "auto":
+            ratio = nearest_aspect(meta["w"], meta["h"])
+        size = VIDEO_SIZE_MAP.get(str(v.get("out_mp") or "0.57"), VIDEO_SIZE_MAP["0.57"])[ratio]
+        tw, th = (int(x) for x in size.split("x"))
+        frames = max(1, round(secs * FPS))
         pins = [x for x in re.split(r"[\s,，]+", str(v.get("pins") or "").strip().lower()) if x]
         if pins:
             if not all(x.isdigit() or x == "none" for x in pins) or len(pins) != len(pics):
                 raise JobError("err_pins")
-            opts.append("pins=" + ",".join(pins))
+            if any(x.isdigit() and int(x) >= frames for x in pins):
+                raise JobError("err_pins")
+        gm = str(v.get("guide_mp") or "auto")
+        out_mp = tw * th / 1e6
+        if gm == "auto":
+            gm = "" if (pins or out_mp <= 0.45) else "0.28"
+        elif gm == "1:1":
+            gm = ""
+        audio = v.get("audio") or "auto"
+        if audio == "auto":
+            audio = "forced" if meta["has_audio"] or not meta["w"] else "generate"
+        if not str(v.get("prompt") or "").strip() and edit:
+            raise JobError("err_prompt")
+        text = str(v.get("prompt") or "").strip()
+        if not edit and not is_complete_prompt(text):      # short description → Studio swap template
+            text = swap_prompt_template(text, char_type=v.get("char_type") or "realistic",
+                                        style=v.get("prompt_style") or "concise", keep_audio=(audio == "forced"),
+                                        extra_count=max(0, len(pics) - 1))
+        req["prompt"] = text
+        gdir = DATA / "guides"
+        gdir.mkdir(parents=True, exist_ok=True)
+        gfile = gdir / f"guide_{out_path.stem}_{int(time.time() * 1000) % 10**8}.mp4"
+        prep = {"src": guide, "dst": str(gfile), "w": tw, "h": th, "start": start, "seconds": secs,
+                "blur": v.get("blur") or "none"}
+        g = str(gfile)                       # made ASCII-safe after ffmpeg has written it (see Queue._prep_guide)
+        req.update(frames=frames, size=size, audio=audio, crf=int(s.get("crf") or 16), cfg=1.0, sampler="euler")
+        req["refs"] = [f"{g}:{gm}mp" if gm else g] + [A(p) for p in pics]
+        req["refmods"] = rms
+        opts = ["remake=on", "knots=" + (K_REMAKE_EDIT if edit else K_REMAKE_SWAP)]
+        if pins:
+            ku = max(0.0, min(1.0, float(v.get("keyframe_until") if v.get("keyframe_until") not in ("", None) else 0.9)))
+            opts += ["pins=" + ",".join(pins), f"keyframe-until={ku:g}"]
         req["options"] = opts
+        req["pix_fmt"] = "yuv420p"
+        q = "nvfp4" if "nvfp4" in Path(ck).name.lower() else ("w4a8" if "int4" in Path(ck).name.lower() else "int8")
+        req["quant"] = [f"dit={q}", "vae-video-dec=int8"]
     elif spec.get("image"):
         req.update(size=image_size(v["ratio"], float(v["mp"])), frames=1, audio="none")
         if v.get("pics"):
@@ -530,8 +720,11 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
                 req["last_frame"] = A(v["last"])
         if mode == "ref":
             pics, video = v.get("pics") or [], v.get("video") or ""
-            if not pics and not video:
+            rms = refmod_specs(v.get("refmods") or [], v.get("refmod_strength", 1.0), s)
+            if not pics and not video and not rms:
                 raise JobError("err_ref_need")
+            if rms:
+                req["refmods"] = rms
             req["refs"] = [A(p) for p in pics] + ([A(video)] if video else []) \
                 + ([A(v["audio_file"])] if v.get("audio_file") else [])
             if audio == "forced" and not (video or v.get("audio_file")):
@@ -547,10 +740,11 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         extra = shlex.split(s.get("extra_args") or "", posix=(os.name != "nt"))
     except ValueError:
         raise JobError("err_extra_args")
-    profile = {"checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
+    # remake: no preset LoRA and no `--lora none` (as Studio); the user's own LoRAs (detail, skin, motion…) still apply
+    profile = {"no_lora": bool(spec.get("remake")), "checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
                "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": s.get("text_encoder") or "",
                "extra": extra, "models": A(str(models_dir(s)))}
-    return {"profile": profile, "req": req}
+    return {"profile": profile, "req": req, "prep": prep}
 
 
 def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> list[list]:
@@ -586,7 +780,9 @@ def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> lis
 
 
 def _profile_flags(pr: dict[str, Any]) -> list[str]:
-    f = ["--models", pr["models"], "--checkpoint", pr["checkpoint"], "--lora", "none"]   # none = clear tela's presets
+    f = ["--models", pr["models"], "--checkpoint", pr["checkpoint"]]
+    if not pr.get("no_lora"):
+        f += ["--lora", "none"]                                   # none = clear tela's presets
     for file, st, m in pr["loras"] or []:
         f += ["--lora", f"{file}:{st:g}" + (f":{m}" if m else "")]
     if pr["text_encoder"]:
@@ -600,7 +796,9 @@ def _profile_flags(pr: dict[str, Any]) -> list[str]:
 def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     """One-shot `tela render` (reloads the model every job)."""
     r, pr = plan["req"], plan["profile"]
-    cmd = [tela_exe(s), "render", *(["--preset", r["preset"]] if r.get("preset") else []), *_profile_flags(pr)]
+    cmd = [tela_exe(s), "render", *_profile_flags(pr)]
+    for q in r.get("quant", []):
+        cmd += ["--quant", q]
     for k in ("size", "frames", "audio", "crf", "sampler", "cfg", "steps", "window_frames", "window_overlap", "seed"):
         if k in r:
             val = f"{r[k]:g}" if isinstance(r[k], float) else str(r[k])
@@ -608,8 +806,12 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     for o in r.get("options", []):
         k, _, val = o.partition("=")
         cmd += ["--" + k, val]
+    for rm in r.get("refmods", []):
+        cmd += ["--refmod", rm]
     for ref in r.get("refs", []):
         cmd += ["--ref", ref]
+    if r.get("pix_fmt"):
+        cmd += ["--pix-fmt", r["pix_fmt"]]
     for k in ("first_frame", "last_frame"):
         if r.get(k):
             cmd += ["--" + k.replace("_", "-"), r[k]]
@@ -1130,6 +1332,15 @@ class Queue:
         job["stage"] = "rendering"
         self.on_event("stage", job)
         cmd = list(job["cmd"])
+        if job["plan"].get("prep"):
+            g = self._prep_guide(job, emit)
+            if not g:
+                if not job.get("cancel"):
+                    job["error"] = "ffmpeg: guide video preprocessing failed\n" + "\n".join(tail[-6:])
+                return
+            cmd = [c.replace(job["plan"]["prep"]["dst"], g) for c in cmd]
+            job["stage"] = "rendering"
+            self.on_event("stage", job)
         pdir = DATA / "prompts"
         pdir.mkdir(parents=True, exist_ok=True)
         for flag in ("--prompt",):                  # @file is documented for --prompt only
@@ -1147,6 +1358,39 @@ class Queue:
         self.proc = None
         if rc != 0 and not job.get("cancel"):
             job["error"] = "\n".join(tail[-8:]) or f"exit {rc}"
+        if job["plan"].get("prep"):
+            Path(job["plan"]["prep"]["dst"]).unlink(missing_ok=True)      # temporary cropped guide
+
+    def _prep_guide(self, job: dict, emit) -> str:
+        """Tela-H3-Studio step 1/2: ffmpeg centre-crop the guide to the output size at 24 fps (optional blur)."""
+        pp = job["plan"]["prep"]
+        ff = _ff_tool("ffmpeg", self.s)
+        if not ff:
+            emit("ffmpeg not found (PATH or next to tela.exe)")
+            return ""
+        w, h = pp["w"], pp["h"]
+        crop = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+        if pp.get("blur") == "full_body":
+            vf = f"{crop},split[main][tmp];[tmp]crop=iw*0.68:ih*0.76:iw*0.16:ih*0.10,avgblur=22[blur];[main][blur]overlay=W*0.16:H*0.10"
+        elif pp.get("blur") == "face":
+            vf = f"{crop},split[main][tmp];[tmp]crop=iw*0.56:ih*0.42:iw*0.22:ih*0.08,avgblur=26[blur];[main][blur]overlay=W*0.22:H*0.08"
+        else:
+            vf = crop
+        t = (["-ss", f"{pp['start']:.2f}"] if pp.get("start") else []) + ["-t", f"{pp['seconds'] + 0.1:.2f}"]
+        job["stage"] = "preparing"
+        self.on_event("stage", job)
+        emit(f"— ffmpeg: crop guide to {w}x{h} @ 24 fps —")
+        Path(pp["dst"]).parent.mkdir(parents=True, exist_ok=True)
+        self.proc = subprocess.Popen([ff, "-y", "-hide_banner", "-loglevel", "error", *t, "-i", pp["src"], "-r", "24",
+                                      "-vf", vf, "-c:v", "libx264", "-crf", "18", "-c:a", "aac", "-b:a", "192k", pp["dst"]],
+                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                     creationflags=NOWIN)
+        _read_lines(self.proc.stdout, emit)
+        rc = self.proc.wait()
+        self.proc = None
+        if rc != 0 or not Path(pp["dst"]).is_file() or job.get("cancel"):
+            return ""
+        return ascii_path(pp["dst"], self.s) if os.name == "nt" else pp["dst"]
 
     def _worker(self) -> None:
         while True:

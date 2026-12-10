@@ -22,6 +22,10 @@ class App:
         self.root = widgets.make_root()
         self.root.title(f'{self.t("app_title")}  v{core.PANEL_VERSION}')
         widgets.INITIAL_DIR["path"] = self.settings.get("input_dir") or ""
+        try:
+            widgets.REFMOD_DIR["path"] = str(core.models_dir(self.settings) / "refmods")
+        except Exception:  # noqa: BLE001
+            pass
         self.root.geometry(self.settings.get("geometry") or "1180x860")
         self.root.minsize(900, 640)
         self._style()

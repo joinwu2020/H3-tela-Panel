@@ -324,8 +324,17 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 
 ## 版本紀錄
 
+### 20261210-1
+- Viggle 換人 / 編輯改為與 Tela-H3-Studio v0.4.8 相同的流程（實測穩定）：
+  - 第 1 步 FFmpeg 把引導影片置中裁切成輸出尺寸、對齊 24 fps（可選模糊原人物臉 / 全身），起始秒數與長度可設
+  - 第 2 步 `tela render --quant dit=… --quant vae-video-dec=int8 --remake on --sampler euler --cfg 1.0 --knots <swap|edit> [--pins … --keyframe-until …] --ref 引導影片[:0.28mp] --ref 人物圖 --size WxH --pix-fmt yuv420p --prompt @UTF-8.txt`
+  - 不帶任何 `--lora`；輸出尺寸走官方階梯（0.57 MP = 1024x576 / 576x1024）；引導解析度 auto（有 pins 或 ≤0.45 MP 用原尺寸）；音訊 auto（引導影片有聲音就 forced，否則 generate）
+  - 換人提示詞可留空或只寫角色描述，自動套用 Studio 範本（concise / 官方 6 段，真人 / 動漫 / 3D 卡通）
+- 新增 RefMod：「RefMod 編譯」分頁（`tela refmod`，存到 models/refmods）；多參考 / 換人與 Viggle 分頁可掛 RefMod 模組（`--refmod 名稱:強度`）
+- 優化提示詞：Viggle 換人 / 編輯使用 Studio 的專用系統提示（API 模式直接呼叫；本機 llama.cpp 經 T8 節點並帶同樣規則）
+
 ### 20261210
-- Viggle 換人 / 編輯：依 tela 官方 README 改用 `--preset viggle-remake`，移除不存在的 `--remake on`、`--keyframe-until`；edit 帶官方 edit knots；`--pins` 每張圖一個值，可用 `none`
+- （已被 20261210-1 取代）Viggle 改用 `--preset viggle-remake`
 - Viggle remake 一律以 `tela render` 執行（serve 模式下會先卸載 serve 釋放顯存）
 - 提示詞一律寫成 UTF-8 TXT，以 `--prompt @檔案` 傳給 tela，避開 Big5 字碼頁錯誤；serve 遇到字碼頁錯誤時自動改用 render 重跑
 - tela serve：純文字影片走 `/v1/videos`（顯示進度 %），有參考圖 / 導引影片 / 首尾幀的任務仍走 `/render`（`/v1` 不接受本機路徑）
