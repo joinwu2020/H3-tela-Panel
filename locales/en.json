@@ -265,5 +265,6 @@
   "pv_zoom": "Size",
   "s_preview": "Live preview window",
   "s_preview_hint": "with the render engine, tela --preview shows a low-res live frame in a separate window (serve has none)",
-  "adv_options": "Generation settings"
+  "adv_options": "Generation settings",
+  "t8_need_mmproj": "Swap analysis needs vision: set an mmproj GGUF in Settings or use a vision API model"
 }

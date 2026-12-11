@@ -296,6 +296,99 @@ def _call(fn, **kw):
 VIDEO_TASK = {"t2v": "T2VA", "ref": "Ref2VA"}
 
 
+_ROLE_SYS = (
+    "You help fill in a character-swap form for a video generation model. The image is the reference of the NEW "
+    "character that will replace a person in a video. Return STRICT JSON only, no markdown fences, no commentary. Keys:\n"
+    '- "role_desc": concise English description (20-40 words) of the visible traits that distinguish this character: '
+    "gender and age impression, hair or headwear, every clothing layer with its color, notable accessories, body type. "
+    "For cartoons, mascots or anime also give proportions and rendering style. Only describe what is visible; do not "
+    "describe the background; do not write tags like <Picture 1>.\n"
+    '- "char_type": "realistic", "cartoon_3d" or "anime".\n'
+    '- "is_turnaround": true only if the image is a multi-view character sheet showing the same character several times.')
+_TARGET_SYS = (
+    "You help fill in a character-swap form. The image shows frames from the SOURCE video where ONE person will be "
+    "replaced. Return STRICT JSON only, no markdown fences, no commentary. Keys:\n"
+    '- "target_desc": an English phrase, without a leading article, singling out the person to replace (clothing, '
+    'colors, position). If only one person appears, return "".\n'
+    '- "shot_note": one short sentence naming who you picked.')
+
+
+def _json_reply(text: str) -> dict:
+    import json as _json
+    m = re.search(r"\{.*\}", text or "", re.S)
+    try:
+        return _json.loads(m.group(0)) if m else {}
+    except ValueError:
+        return {}
+
+
+def _guide_strip(values: dict[str, Any], s: dict) -> str:
+    """3 frames of the guide (start of the chosen range, middle, late) side by side → JPEG, like Studio."""
+    from . import core as _core
+    import subprocess
+    import time as _t
+    guide = values.get("guide") or ""
+    ff = _core._ff_tool("ffmpeg", None) or ""
+    if not guide or not Path(guide).is_file() or not ff:
+        return ""
+    meta = _core.probe_video(guide)
+    start = float(values.get("start") or 0)
+    dur = float(values.get("seconds") or 0) or max(0.0, (meta["duration"] or 0) - start)
+    stamps = [start] + ([start + dur * 0.5, start + dur * 0.85] if dur > 1.5 else [])
+    cw, ch = (288, 512) if meta["h"] > meta["w"] else (512, 288)
+    fit = f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2,setsar=1"
+    ins: list[str] = []
+    for t in stamps:
+        ins += ["-ss", f"{t:.2f}", "-i", guide]
+    graph = "".join(f"[{i}:v]{fit}[f{i}];" for i in range(len(stamps)))
+    graph += "".join(f"[f{i}]" for i in range(len(stamps))) + (f"hstack=inputs={len(stamps)}" if len(stamps) > 1 else "null")
+    out = _core.DATA / "frames" / f"_llm_{int(_t.time() * 1000)}.jpg"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    r = subprocess.run([ff, "-y", "-v", "error", *ins, "-filter_complex", graph, "-q:v", "4", "-frames:v", "1", str(out)],
+                       capture_output=True, timeout=60, creationflags=_core.NOWIN)
+    return str(out) if r.returncode == 0 and out.is_file() else ""
+
+
+def _swap_prompt(values: dict[str, Any], brief: str, s: dict) -> str:
+    """Tela-H3-Studio v0.4.8 swap flow: the vision model looks at the guide frames (WHO is replaced) and at the
+    character picture (WHO replaces them), then both answers go into the swap template. RefMod-only: the notes
+    you typed describe the new character."""
+    from . import core as _core
+    pics = [p for p in (values.get("pics") or []) if Path(p).is_file()]
+    if s.get("t8_source") == "local":
+        mm = _find_gguf(s.get("t8_local_mmproj") or "", s)
+        if not (mm and Path(mm).is_file()):
+            raise T8Error("t8_need_mmproj")      # the swap analysis has to look at pictures
+    strip = _guide_strip(values, s)
+
+    def work(chat) -> str:
+        role, target = {}, {}
+        if pics:
+            role = _json_reply(chat(_ROLE_SYS, "Describe the character in this reference image.", [pics[0]]))
+        if strip:
+            target = _json_reply(chat(_TARGET_SYS, "Who in these source-video frames should be replaced?", [strip]))
+        desc = str(role.get("role_desc") or "").strip()
+        if brief:
+            desc = f"{desc}; {brief}" if desc else brief
+        ct = str(role.get("char_type") or values.get("char_type") or "realistic").lower()
+        tgt = re.sub(r"^(the|a|an)\s+", "", str(target.get("target_desc") or "").strip(), flags=re.I)
+        audio = values.get("audio") or "auto"
+        return _core.swap_prompt_template(
+            desc, char_type=ct if ct in ("realistic", "anime", "cartoon_3d") else "realistic",
+            style=values.get("prompt_style") or "concise", keep_audio=audio in ("auto", "forced"),
+            extra_count=max(0, len(pics) - 1), target_desc=tgt,
+            turnaround=str(role.get("is_turnaround")).lower() in ("true", "1", "yes"))
+
+    try:
+        with _LOCK:
+            if s.get("t8_source") == "local":
+                return _local_session(s, True, work)
+            return work(lambda system, user, images=(): _chat_direct(system, user, s, list(images)))
+    finally:
+        if strip:
+            Path(strip).unlink(missing_ok=True)
+
+
 def remake_system_prompt(values: dict[str, Any]) -> str:
     """Viggle Remake swap / edit rewrite rules (ported from Tela-H3-Studio v0.4.8 /api/polish-prompt)."""
     pics = values.get("pics") or []
@@ -369,6 +462,10 @@ def _find_gguf(name: str, s: dict) -> str:
 
 
 def _local_chat(system: str, user: str, s: dict, images: list[str]) -> str:
+    return _local_session(s, bool(images), lambda chat: chat(system, user, images))
+
+
+def _local_session(s: dict, want_images: bool, work):
     """Start llama-server (Settings → T8 local GGUF / mmproj / extra args), ask once, then stop it
     (same on-demand behaviour as the T8 node, but with our own system prompt)."""
     import shlex
@@ -396,7 +493,7 @@ def _local_chat(system: str, user: str, s: dict, images: list[str]) -> str:
         raise T8Error("t8_gguf_missing", model)
     mmproj = _find_gguf(s.get("t8_local_mmproj") or "", s)
     cmd = [str(exe), "-m", model, "--host", "127.0.0.1", "--port", str(port), "--alias", "h3panel"]
-    use_img = bool(images and mmproj and Path(mmproj).is_file())
+    use_img = bool(want_images and mmproj and Path(mmproj).is_file())
     if use_img:
         cmd += ["--mmproj", mmproj]
     extra = [t.strip('"') for t in shlex.split(str(s.get("t8_llama_args") or ""), posix=(os.name != "nt"))]
@@ -435,7 +532,7 @@ def _local_chat(system: str, user: str, s: dict, images: list[str]) -> str:
                 raise T8Error("t8_llama_timeout")
             time.sleep(1)
         loc = dict(s, t8_api_base=f"http://127.0.0.1:{port}/v1", t8_api_model="h3panel", t8_api_key="sk-local")
-        return _chat_direct(system, user, loc, images if use_img else [])
+        return work(lambda system, user, images=(): _chat_direct(system, user, loc, list(images) if use_img else []))
     finally:
         lf.close()
         proc.terminate()
@@ -479,6 +576,8 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     brief = str(values.get("prompt") or "").strip()
     if not brief:
         raise T8Error("err_prompt")
+    if mode == "remake" and values.get("variant", "swap") == "swap":
+        return _swap_prompt(values, brief, s)
     if mode == "remake":
         # Viggle swap / edit: Tela-H3-Studio v0.4.8 system prompts, not the T8 node (T8 only knows generation tasks).
         # API → straight call; local → on-demand llama-server with the same GGUF / mmproj / args.

@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261210-2"
+PANEL_VERSION = "20261211"
 import hashlib
 import json
 import os
@@ -265,11 +265,11 @@ def nearest_aspect(w: int, h: int) -> str:
 
 
 def swap_prompt_template(desc: str, *, char_type: str = "realistic", style: str = "concise", keep_audio: bool = True,
-                         extra_count: int = 0, turnaround: bool = False) -> str:
+                         extra_count: int = 0, turnaround: bool = False, target_desc: str = "") -> str:
     """Character-swap prompt template (ported from Tela-H3-Studio v0.4.8 _build_swap_prompt)."""
     has_desc = bool(desc.strip())
     desc = desc.strip() or "the character"
-    target = "the main person"
+    target = f"the {target_desc.strip()}" if target_desc.strip() else "the main person"
     lead = {"cartoon_3d": "the 3D cartoon character", "anime": "the anime character"}.get(char_type, "the character")
     turn = (" (which is a multi-view character turnaround sheet of a single character; render only ONE character)"
             if turnaround else "")

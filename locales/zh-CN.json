@@ -265,5 +265,6 @@
   "pv_zoom": "大小",
   "s_preview": "生成预览窗口",
   "s_preview_hint": "render 引擎时用 tela --preview 在独立窗口显示低分辨率实时画面（serve 没有预览）",
-  "adv_options": "生成设置"
+  "adv_options": "生成设置",
+  "t8_need_mmproj": "换人分析要看图：请在设置填 mmproj（看图用的 GGUF），或改用支持看图的 API 模型"
 }

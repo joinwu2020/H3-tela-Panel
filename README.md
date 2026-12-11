@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-10-2
+# H3 Panel
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -324,6 +324,16 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 
 ## 版本紀錄
 
+### 20261211
+- Viggle 換人的「優化提示詞」改為 Tela-H3-Studio v0.4.8 的分析流程：
+  1. FFmpeg 從引導影片（起始秒數起）抽 3 格畫面並排 → 視覺 LLM 回答「要換掉的是誰」（位置、衣著；單人鏡頭留空）
+  2. 第 1 張參考圖 → 視覺 LLM 回答「換成誰」（外觀描述、真人 / 動漫 / 3D 卡通、是否為多視角角色表）
+  3. 兩個答案填進換人範本（簡潔 / 官方 6 段）；你在提示詞框寫的內容會併入角色描述（只掛 RefMod 時就用它描述角色）
+  - 本機 llama.cpp 一次啟動完成兩次分析；需要 mmproj（看圖）
+- tela 幀數格線：裁切後依引導影片實際幀數把 `--frames` 修成不超過的 17k+5（修正「remake guide has 182 frames, 192 needed」）
+- 預覽區裡的 tela 錯誤訊息會補進日誌與錯誤訊息
+- README 註明 Tela-H3-Studio 來源
+
 ### 20261210-2
 - 每個生成分頁：素材（檔案）與提示詞之外的選項收進可折疊的「生成設定」（記住開合；收合時顯示目前值摘要），素材清單與提示詞框更大
 - 提示詞一律寫成 UTF-8 暫存 TXT，命令裡只出現 `--prompt @data/prompts/p_xxxx.txt`（「查看 tela 指令」也是）
@@ -333,7 +343,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - Viggle 優化提示詞改用 Studio 的 swap / edit 系統提示（API 直接呼叫；本機自行啟動 llama-server，GGUF 只填檔名時會到 ComfyUI/models/LLM 找，帶 `-c 16384 -ngl 999 --jinja`，失敗時顯示 llama-server 日誌）
 
 ### 20261210-1
-- Viggle 換人 / 編輯改為與 [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio)相同的流程（實測穩定）：
+- Viggle 換人 / 編輯改為與 Tela-H3-Studio v0.4.8 相同的流程（實測穩定）：
   - 第 1 步 FFmpeg 把引導影片置中裁切成輸出尺寸、對齊 24 fps（可選模糊原人物臉 / 全身），起始秒數與長度可設
   - 第 2 步 `tela render --quant dit=… --quant vae-video-dec=int8 --remake on --sampler euler --cfg 1.0 --knots <swap|edit> [--pins … --keyframe-until …] --ref 引導影片[:0.28mp] --ref 人物圖 --size WxH --pix-fmt yuv420p --prompt @UTF-8.txt`
   - 不帶任何 `--lora`；輸出尺寸走官方階梯（0.57 MP = 1024x576 / 576x1024）；引導解析度 auto（有 pins 或 ≤0.45 MP 用原尺寸）；音訊 auto（引導影片有聲音就 forced，否則 generate）
@@ -357,6 +367,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - **tela** 屬 [sfumato-ai](https://github.com/sfumato-ai/tela)，依其授權使用；本 repo 不散布 tela 執行檔。
 - **T8 提示詞節點** 屬 [T8mars](https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8)（All rights reserved）；本 repo 不包含、也不散布節點的任何程式碼或模板，請自行安裝並遵守其條款。
 - **MiniMax-H3** 模型權重依各自發佈者的授權使用。
+- **Viggle 換人 / 編輯、RefMod、即時預覽** 的流程參考自 panxxpan《[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/)》v0.4.8：引導影片 FFmpeg 裁切與 24 fps 對齊、`--remake on` 與 swap / edit knots、`--pins` / `--keyframe-until`、輸出尺寸階梯、換人提示詞範本（簡潔 / 官方 6 段，真人 / 動漫 / 3D 卡通）、換人時讓視覺 LLM 先分析「影片裡要被換掉的人」與「參考圖要換成的角色」、edit 提示詞改寫規則、`tela refmod` 編譯、`--preview on` 預覽畫面。H3 Panel 為獨立實作（Tkinter），不包含 Tela-H3-Studio 的程式碼；功能與使用心得請以原專案為準。
 - 採樣預設（Turbo 8 步 sigma、Pika 6 步、幀數規則）參考自 FX-FeiHou《[H3-tela Studio](https://github.com/FX-FeiHou/H3-tela-Studio)》。
 - ComfyUI 替身載入 T8 節點的方式，沿用 T8 Prompt Studio 的做法。
 
