@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-11
+# H3 Panel 2026-12-11-1
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -323,6 +323,13 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261211-1
+- 支援 tela v0.5.19 的 2D / 3D 放大（`--upscaler`，需要 tela ≥ 0.5.19 與對應模型）：
+  - 新增「放大」分頁：現有影片 / 圖片批次放大（`tela render -i <檔案> --upscaler …`），保留原 FPS 與聲音；可選 RelayVSR（`detail`、`interval`）、SeedVR2 3B / 7B（`quant=bf16`、`color-fix`）、倍率、`--vram-budget`
+  - 每個生成分頁「生成設定」新增「放大（生成後）」：off / relayvsr:x2 / seedvr2:x2 / seedvr2-7b:x2，生成完自動卸載模型再放大；有選放大的任務一律用 render 執行
+  - 模型：RelayVSR `relayvsr_x2_lightx2v_int8_convrot.safetensors` + `vae/relayvsr_flash_vae_x2_fp32.safetensors`；SeedVR2 `seedvr2_3b_int8_convrot.safetensors` 或 `seedvr2_7b_sharp_fp16.safetensors` + `vae/seedvr2_ema_vae_fp16.safetensors`（tela 會在模型資料夾自動尋找）
+- 放大任務的 meta.json 記錄輸入檔、放大設定、完整 tela 指令
 
 ### 20261211
 - Viggle 換人的「優化提示詞」改為 Tela-H3-Studio v0.4.8 的分析流程：

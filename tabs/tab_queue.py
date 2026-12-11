@@ -180,6 +180,9 @@ class QueueTab(ttk.Frame):
         for r in self._sel():
             v = dict(r["values"], seed=-1)
             try:
+                if r["mode"] == "upscale":
+                    self.app.queue.submit_upscale(v.get("input", ""), v.get("upscaler", "relayvsr:x2"))
+                    continue
                 self.app.queue.submit(r["mode"], v)
             except core.JobError as e:
                 self.app.status(self.t(str(e)))

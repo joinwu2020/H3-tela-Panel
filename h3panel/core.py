@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261211"
+PANEL_VERSION = "20261211-1"
 import hashlib
 import json
 import os
@@ -449,6 +449,13 @@ MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
 MODES["ref"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "refmod", "optional": True})
 MODES["ref"]["fields"].insert(2, {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1})
 
+# tela ≥ 0.5.19: chained 2D / 3D upscale after generation (generator is deloaded first)
+UPSCALERS = ["off", "relayvsr:x2", "seedvr2:x2", "seedvr2-7b:x2"]
+for _m in MODES.values():
+    _m["fields"].append({"key": "upscaler", "type": "combo", "options": UPSCALERS, "default": "off"})
+# standalone upscale jobs (tab_upscale.py) — no checkpoint, no prompt
+MODES["upscale"] = {"ckpt_hint": "", "upscale": True, "fields": []}
+
 # Fields every mode has (rendered by the UI around the mode fields)
 COMMON_FIELDS = [
     {"key": "checkpoint", "type": "combo"},
@@ -461,6 +468,7 @@ COMMON_FIELDS = [
 EXT = {"refmod": (".safetensors",), "image": (".png", ".jpg", ".jpeg", ".webp", ".bmp"), "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"),
        "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
 EXT["media"] = EXT["image"] + EXT["video"] + EXT["audio"]
+EXT["upmedia"] = EXT["video"] + EXT["image"]
 
 
 def default_values(mode: str) -> dict[str, Any]:
@@ -784,6 +792,9 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
     profile = {"no_lora": bool(spec.get("remake")), "checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
                "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": s.get("text_encoder") or "",
                "extra": extra, "models": A(str(models_dir(s)))}
+    up = str(v.get("upscaler") or "off").strip()
+    if up and up != "off":
+        req["upscaler"] = up
     return {"profile": profile, "req": req, "prep": prep}
 
 
@@ -852,6 +863,8 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
         cmd += ["--ref", ref]
     if r.get("pix_fmt"):
         cmd += ["--pix-fmt", r["pix_fmt"]]
+    if r.get("upscaler"):
+        cmd += ["--upscaler", r["upscaler"]]
     for k in ("first_frame", "last_frame"):
         if r.get(k):
             cmd += ["--" + k.replace("_", "-"), r[k]]
@@ -1318,6 +1331,35 @@ class Queue:
             self.on_event("queued", job)
         return ids
 
+    def submit_upscale(self, src: str, spec: str, extra: list[str] | None = None) -> str:
+        """Standalone upscale: tela render -i <video|image> --upscaler <spec> -o <out>  (FPS + audio kept)."""
+        p = Path(src)
+        if not p.is_file():
+            raise JobError("err_upscale_src")
+        image = p.suffix.lower() in EXT["image"]
+        day = output_dir(self.s) / time.strftime("%Y%m%d")
+        day.mkdir(parents=True, exist_ok=True)
+        tag = re.sub(r"[^\w.-]+", "_", spec.split(":")[0])
+        out = day / f"{p.stem}_{tag}_{time.strftime('%H%M%S')}{'.png' if image else '.mp4'}"
+        render_to = out
+        if os.name == "nt" and not str(out).isascii():
+            tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
+            tmp.mkdir(parents=True, exist_ok=True)
+            render_to = tmp / out.name
+        cmd = [tela_exe(self.s), "render", "-i", ascii_path(str(p), self.s), "--upscaler", spec, *(extra or []),
+               "-o", str(render_to)]
+        plan = {"profile": {"checkpoint": "", "loras": []}, "req": {"upscaler": spec, "input": str(p),
+                                                                   "frames": 1 if image else 0}}
+        job = {"id": uuid.uuid4().hex[:8], "mode": "upscale", "seed": 0, "plan": plan, "cmd": cmd,
+               "values": {"prompt": f"{spec}  ←  {p.name}", "input": str(p), "upscaler": spec},
+               "out": str(out), "render_to": str(render_to), "status": "queued",
+               "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+        with self.cond:
+            self.jobs.append(job)
+            self.cond.notify()
+        self.on_event("queued", job)
+        return job["id"]
+
     def cancel(self, jid: str) -> None:
         with self.cond:
             for j in self.jobs:
@@ -1578,7 +1620,9 @@ class Queue:
             job["status"] = "running"
             job["started"] = time.time()
             # Viggle remake is a `tela render` feature (as in Tela-H3-Studio): never send it to tela serve
-            job["engine"] = "render" if MODES[job["mode"]].get("remake") else self.engine()
+            # remake, standalone upscale and chained --upscaler run as one-shot `tela render`
+            job["engine"] = ("render" if MODES[job["mode"]].get("remake") or MODES[job["mode"]].get("upscale")
+                             or job["plan"]["req"].get("upscaler") else self.engine())
             if job["engine"] == "render" and self.serve.alive():
                 self.on_event("log", {"id": job["id"], "line": "— remake runs with tela render; unloading tela serve —"})
                 self.serve.stop()             # free VRAM for the one-shot render
@@ -1649,6 +1693,16 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
     plan, v = job["plan"], job["values"]
     req, prof = plan["req"], plan["profile"]
     out = Path(job["out"])
+    if job["mode"] == "upscale":
+        meta = {"kind": "image" if out.suffix.lower() == ".png" else "video", "mode": "upscale",
+                "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "app": "H3 Panel", "panel_version": PANEL_VERSION,
+                "tela_version": _tela_version(tela_exe(s)), "engine": "render",
+                "elapsed_s": round(time.time() - job.get("started", time.time()), 1),
+                "input": v.get("input"), "upscaler": v.get("upscaler"),
+                "tela": {"render_command": job.get("cmd")}, "result": job.get("result") or {}}
+        dst = out.with_name(out.stem + ".meta.json")
+        save_json(dst, meta)
+        return dst
     loras = [{"file": f, "strength": st, "mode": m or "auto"} for f, st, m in prof["loras"]]
     frames = int(req.get("frames") or 1)
     meta = {
