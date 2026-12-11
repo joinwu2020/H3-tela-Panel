@@ -1,0 +1,70 @@
+# Publish a GitHub Release for H3 Panel.
+#
+# Two ways to start it:
+#   1. Actions → "Release" → Run workflow   (uses PANEL_VERSION from h3panel/core.py as the tag, e.g. 20261211)
+#   2. push a tag yourself:  git tag 20261211 && git push origin 20261211
+#
+# It zips the repo (folder H3Panel/), takes the "### <version>" section of README.md as the release notes,
+# and creates the release with H3Panel-<version>.zip attached.
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["2*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Version
+        id: v
+        run: |
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            VER="${GITHUB_REF_NAME}"
+          else
+            VER=$(grep -oP 'PANEL_VERSION = "\K[^"]+' h3panel/core.py)
+          fi
+          echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "Version: $VER"
+
+      - name: Stop if this release already exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.v.outputs.version }}" >/dev/null 2>&1; then
+            echo "::error::Release ${{ steps.v.outputs.version }} already exists. Bump PANEL_VERSION in h3panel/core.py first."
+            exit 1
+          fi
+
+      - name: Release notes from README
+        run: |
+          python3 - "${{ steps.v.outputs.version }}" <<'PY'
+          import re, sys
+          ver = sys.argv[1]
+          s = open("README.md", encoding="utf-8").read()
+          m = re.search(rf"^### {re.escape(ver)}\s*\n(.*?)(?=^### |^## |\Z)", s, re.S | re.M)
+          body = m.group(1).strip() if m else "(README.md 沒有這個版本的紀錄)"
+          body += ("\n\n## 安裝\n\n1. 下載下方 `H3Panel-%s.zip` 解壓\n2. 第一次執行 `安裝環境.bat`\n"
+                   "3. 從 [tela Releases](https://github.com/sfumato-ai/tela/releases) 下載 tela，放到 `tela\\bin\\`\n"
+                   "4. 執行 `啟動H3Panel.bat`\n\n舊版升級：解壓覆蓋即可，`data\\`（設定、已存設定、歷史紀錄）不會被覆蓋。\n\n"
+                   "流程參考：[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/) v0.4.8" % ver)
+          open("notes.md", "w", encoding="utf-8").write("## 更新內容\n\n" + body + "\n")
+          PY
+
+      - name: Zip
+        run: git archive --format=zip --prefix=H3Panel/ -o "H3Panel-${{ steps.v.outputs.version }}.zip" HEAD
+
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.v.outputs.version }}" "H3Panel-${{ steps.v.outputs.version }}.zip" \
+            --title "H3 Panel ${{ steps.v.outputs.version }}" --notes-file notes.md --target "${GITHUB_SHA}" --latest
