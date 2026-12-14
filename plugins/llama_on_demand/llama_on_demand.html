@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<title>llama.cpp 按需啟動 · 設定</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --line:#e3e6ea; --ink:#1d2330; --mute:#6b7280; --blue:#2563eb; --red:#dc2626; --green:#16a34a; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 "Microsoft JhengHei", "PingFang TC", system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:1280px; margin:0 auto; padding:20px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--mute); font-size:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; margin-top:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; }
+  .row { display:flex; gap:8px; align-items:center; margin:6px 0; flex-wrap:wrap; }
+  .row label { width:130px; color:var(--mute); font-size:13px; }
+  input, select { font:inherit; padding:6px 8px; border:1px solid var(--line); border-radius:8px; background:#fff; min-width:0; }
+  input.path { flex:1; font-family:Consolas, monospace; font-size:12px; }
+  input.num { width:90px; }
+  button { font:inherit; padding:6px 12px; border:1px solid var(--line); border-radius:8px; background:#fff; cursor:pointer; white-space:nowrap; }
+  button:hover { border-color:var(--blue); color:var(--blue); }
+  button.primary { background:var(--blue); color:#fff; border-color:var(--blue); }
+  button.danger { color:var(--red); }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th { text-align:left; color:var(--mute); font-weight:600; padding:6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  td { padding:6px; border-bottom:1px solid var(--line); vertical-align:middle; }
+  td select { width:100%; font-family:Consolas, monospace; font-size:12px; }
+  td input.name { width:130px; }
+  td input.args { width:100%; font-family:Consolas, monospace; font-size:12px; }
+  .ok { color:var(--green); } .bad { color:var(--red); }
+  .copy { font-family:Consolas, monospace; background:#eef2ff; padding:2px 6px; border-radius:6px; }
+  pre { background:#0f172a; color:#cbd5e1; padding:10px; border-radius:8px; max-height:260px; overflow:auto; font-size:12px; white-space:pre-wrap; margin:8px 0 0; }
+  #toast { position:fixed; bottom:20px; left:50%; transform:translateX(-50%); background:#111827; color:#fff; padding:8px 16px; border-radius:8px; display:none; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:99px; font-size:12px; background:#eef2f7; }
+  .pill.on { background:#dcfce7; color:var(--green); }
+  body.embed main { padding:4px 8px; } body.embed .hide-embed { display:none; } body.embed .card { margin-top:10px; }
+</style>
+</head>
+<body>
+<main>
+  <h1 class="hide-embed">llama.cpp 按需啟動代理</h1>
+  <div class="sub hide-embed">有請求才啟動 llama-server，用完就關閉並釋放顯存。給 Tela Studio、T8 等 OpenAI 相容程式使用。</div>
+
+  <div class="card">
+    <h2>連線資訊（填到 Tela 設定）</h2>
+    <div class="row"><label>Base URL</label><span class="copy" id="baseUrl"></span><button onclick="copyText('baseUrl')">複製</button></div>
+    <div class="row"><label>API Key</label><span class="sub">留空</span></div>
+    <div class="row"><label>模型名稱</label><span class="sub">下方表格的「名稱」，Tela 按「拉取」可列出</span></div>
+    <div class="row"><label>目前狀態</label><span class="pill" id="status">—</span><button class="danger" onclick="unload()">立即卸載</button></div>
+  </div>
+
+  <div class="card">
+    <h2>全域設定</h2>
+    <div class="row"><label>llama-server</label><input class="path" id="llama_server"><button onclick="pick('exe','llama_server')">選取檔案</button><button onclick="pick('folder','llama_server')">選資料夾</button></div>
+    <div class="row"><label>GGUF 資料夾</label><input class="path" id="gguf_dir"><button onclick="pick('folder','gguf_dir')">選取</button><button onclick="scan()">↻ 掃描</button><span class="sub" id="scanInfo"></span></div>
+    <div class="row">
+      <label>用完後</label>
+      <select id="idle_mode" onchange="idleChanged()"><option value="0">立即關閉（最省顯存）</option><option value="custom">閒置幾秒後關閉</option></select>
+      <input class="num" type="number" id="idle_seconds" min="0" step="10"> <span class="sub">秒</span>
+      <label style="width:auto;margin-left:16px">載入逾時</label><input class="num" type="number" id="load_timeout" min="30" step="30"> <span class="sub">秒</span>
+      <label style="width:auto;margin-left:16px">監聽埠</label><input class="num" type="number" id="listen_port" min="1024" max="65535"> <span class="sub">（改了要重啟）</span>
+    </div>
+    <div class="row">
+      <label>監聽位址</label><input id="listen_host" list="hostList" style="width:160px" placeholder="127.0.0.1"><datalist id="hostList"></datalist>
+      <label style="width:auto;margin-left:16px">API key</label><input id="api_key" style="width:200px" placeholder="區域網路用，可留空">
+      <span class="sub">127.0.0.1＝只限本機；0.0.0.0＝所有網卡；也可填本機的區網 IP（如 192.168.x.x）。改了要重啟代理。區網只開放 /v1 API，設定頁仍只限本機。</span>
+    </div>
+    <div class="row"><label>區網位址</label><span class="sub" id="lanUrls"></span></div>
+  </div>
+
+  <div class="card">
+    <h2>模型</h2>
+    <table>
+      <thead><tr><th>預設</th><th>名稱</th><th style="width:30%">GGUF 模型</th><th style="width:24%">mmproj（看圖用，可不選）</th><th>上下文</th><th>GPU 層數</th><th title="MoE 模型：前 N% 層的專家權重放系統記憶體（--n-cpu-moe），注意力層仍在 GPU">MoE→CPU %</th><th style="width:18%">額外參數</th><th></th></tr></thead>
+      <tbody id="rows"></tbody>
+    </table>
+    <div class="row" style="margin-top:10px">
+      <button onclick="addRow()">＋ 新增模型</button>
+      <span style="flex:1"></span>
+      <button onclick="check()">檢查路徑</button>
+      <button class="primary" onclick="save()">💾 儲存設定</button>
+    </div>
+    <div class="sub">額外參數例：<span class="copy">-ot per_layer_token_embd=CPU --fit on</span>　<span class="copy">-fa on -ctk q8_0 -ctv q8_0</span>（-m / --mmproj / --port 由代理管理）<br>
+      MoE→CPU %：大型 MoE（如 Qwen 35B-A3B）顯存不夠時，把前 N% 層的「專家」權重留在系統記憶體（llama.cpp <span class="copy">--n-cpu-moe</span>），注意力與共用權重仍在 GPU，每次只啟用少數專家所以速度掉得不多。0 = 全部上 GPU，100 = 全部專家放 CPU（<span class="copy">--cpu-moe</span>）。額外參數已寫 <span class="copy">--n-cpu-moe</span> 時以額外參數為準。</div>
+  </div>
+
+  <div class="card">
+    <h2>測試</h2>
+    <div class="row"><select id="testModel"></select><button onclick="test()">送出測試（會實際載入模型）</button><span id="testResult" class="sub"></span></div>
+    <details><summary class="sub" style="cursor:pointer">llama-server 日誌</summary><pre id="log"></pre></details>
+  </div>
+</main>
+<div id="toast"></div>
+
+<script>
+let cfg = null, ggufs = [], mmprojs = [], rowsReady = false;
+const $ = id => document.getElementById(id);
+const base = path => fetch(path).then(r => r.json());
+const post = (path, body) => fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body||{})})
+  .then(async r => { const j = await r.json().catch(() => ({})); if (!r.ok) throw new Error(j.error?.message || r.status); return j; });
+const fname = p => (p || '').split(/[\\/]/).pop();
+function toast(t) { const el = $('toast'); el.textContent = t; el.style.display = 'block'; clearTimeout(el._t); el._t = setTimeout(() => el.style.display = 'none', 2500); }
+function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c])); }
+
+function options(list, value, allowEmpty) {
+  const all = [...list];
+  if (value && !all.includes(value)) all.unshift(value);
+  return (allowEmpty ? '<option value="">（不使用）</option>' : '') +
+    all.map(p => `<option value="${esc(p)}" ${p === value ? 'selected' : ''} title="${esc(p)}">${esc(fname(p))}</option>`).join('');
+}
+
+function rowHtml(name, m, isDefault) {
+  return `<tr>
+    <td><input type="radio" name="def" ${isDefault ? 'checked' : ''}></td>
+    <td><input class="name" value="${esc(name)}"></td>
+    <td><select class="model">${options(ggufs, m.model, false)}</select></td>
+    <td><select class="mmproj">${options(mmprojs, m.mmproj, true)}</select></td>
+    <td><input class="num ctx" type="number" step="1024" value="${m.ctx ?? 16384}"></td>
+    <td><input class="num ngl" type="number" value="${m.ngl ?? 99}"></td>
+    <td><input class="num moe" type="number" min="0" max="100" step="5" value="${m.moe_cpu ?? 0}"><div class="sub moeinfo"></div></td>
+    <td><input class="args" value="${esc(m.args || '')}"></td>
+    <td><button class="danger" onclick="this.closest('tr').remove()">刪除</button></td>
+  </tr>`;
+}
+
+function renderRows() {
+  $('rows').innerHTML = Object.entries(cfg.models).map(([n, m]) => rowHtml(n, m, n === cfg.default_model)).join('');
+  refreshTestModels();
+  for (const tr of $('rows').querySelectorAll('tr')) moeInfo(tr);
+}
+
+// show layers / experts of the chosen GGUF and how many layers the MoE % keeps on the CPU
+async function moeInfo(tr) {
+  const el = tr.querySelector('.moeinfo'); if (!el) return;
+  const path = tr.querySelector('.model').value;
+  if (!path) { el.textContent = ''; return; }
+  try {
+    const i = await post('/api/gguf_info', { path });
+    if (!i.experts) { el.textContent = i.blocks ? `非 MoE · ${i.blocks} 層` : ''; return; }
+    const pct = Math.max(0, Math.min(100, Number(tr.querySelector('.moe').value) || 0));
+    const n = pct >= 100 ? i.blocks : Math.round(i.blocks * pct / 100);
+    el.textContent = `${i.experts} 專家 · ${n}/${i.blocks} 層放 CPU`;
+  } catch { el.textContent = ''; }
+}
+
+function collect() {
+  const models = {}; let def = '';
+  for (const tr of $('rows').querySelectorAll('tr')) {
+    const name = tr.querySelector('.name').value.trim();
+    if (!name) continue;
+    models[name] = { model: tr.querySelector('.model').value, mmproj: tr.querySelector('.mmproj').value,
+      ctx: Number(tr.querySelector('.ctx').value) || 16384, ngl: Number(tr.querySelector('.ngl').value),
+      moe_cpu: Math.max(0, Math.min(100, Number(tr.querySelector('.moe').value) || 0)), args: tr.querySelector('.args').value.trim() };
+    if (tr.querySelector('[name=def]').checked) def = name;
+  }
+  const idle = $('idle_mode').value === '0' ? 0 : Math.max(0, Number($('idle_seconds').value) || 0);
+  return { ...cfg, llama_server: $('llama_server').value.trim(), gguf_dir: $('gguf_dir').value.trim(),
+    idle_seconds: idle, load_timeout: Number($('load_timeout').value) || 600, listen_port: Number($('listen_port').value) || 1235,
+    listen_host: $('listen_host').value.trim() || '127.0.0.1', api_key: $('api_key').value.trim(),
+    default_model: def || Object.keys(models)[0], models };
+}
+
+function refreshTestModels() {
+  const names = [...$('rows').querySelectorAll('.name')].map(i => i.value.trim()).filter(Boolean);
+  $('testModel').innerHTML = names.map(n => `<option>${esc(n)}</option>`).join('');
+}
+
+function idleChanged() { $('idle_seconds').disabled = $('idle_mode').value === '0'; if ($('idle_mode').value !== '0' && !Number($('idle_seconds').value)) $('idle_seconds').value = 60; }
+
+async function scan(silent) {
+  const r = await post('/api/scan', { dir: $('gguf_dir').value });
+  ggufs = r.models; mmprojs = r.mmproj;
+  $('scanInfo').textContent = r.error || `找到 ${ggufs.length} 個模型、${mmprojs.length} 個 mmproj`;
+  if (cfg && rowsReady) { cfg = collect(); renderRows(); }
+  if (!silent && !r.error) toast('掃描完成');
+}
+
+async function pick(kind, target) {
+  const r = await post('/api/pick', { kind, initial: $(target).value });
+  if (r.path) { $(target).value = r.path; if (target === 'gguf_dir') scan(); }
+  else toast('沒有選取（非 Windows 請直接貼上路徑）');
+}
+
+function addRow() {
+  const tb = $('rows');
+  const n = 'model-' + (tb.querySelectorAll('tr').length + 1);
+  tb.insertAdjacentHTML('beforeend', rowHtml(n, { model: ggufs[0] || '', mmproj: '', ctx: 16384, ngl: 99, moe_cpu: 0, args: '' }, tb.querySelectorAll('tr').length === 0));
+  refreshTestModels();
+}
+
+async function save() {
+  const data = collect();
+  if (!Object.keys(data.models).length) return toast('至少要有一個模型');
+  try { await post('/api/config', data); cfg = data; refreshTestModels(); toast('已儲存，下一次請求就會套用'); check(true); }
+  catch (e) { toast('儲存失敗：' + e.message); }
+}
+
+async function check(silent) {
+  const r = await base('/api/check');
+  const bad = [];
+  if (r.exe.startsWith('✗')) bad.push(r.exe);
+  for (const [n, v] of Object.entries(r.models)) {
+    if (v.model === false) bad.push(`${n}：找不到 GGUF`);
+    if (v.mmproj === false) bad.push(`${n}：找不到 mmproj`);
+  }
+  if (bad.length) toast('⚠ ' + bad.join('；')); else if (!silent) toast('✓ 路徑都正確');
+}
+
+async function test() {
+  await save();
+  const model = $('testModel').value;
+  $('testResult').textContent = '載入中…（大模型第一次可能要一兩分鐘）';
+  const t0 = performance.now();
+  try {
+    const r = await post('/v1/chat/completions', { model, messages: [{ role: 'user', content: 'Reply with OK only.' }], max_tokens: 32, temperature: 0 });
+    const text = r.choices?.[0]?.message?.content ?? JSON.stringify(r).slice(0, 120);
+    $('testResult').innerHTML = `<span class="ok">✓ ${esc(text.trim())}</span>（${((performance.now() - t0) / 1000).toFixed(1)} 秒，含載入）`;
+  } catch (e) { $('testResult').innerHTML = `<span class="bad">✗ ${esc(e.message)}</span>`; }
+  poll();
+}
+
+async function unload() { await post('/unload'); toast('已卸載'); poll(); }
+function copyText(id) { navigator.clipboard.writeText($(id).textContent); toast('已複製'); }
+
+async function poll() {
+  try {
+    const s = await base('/api/status');
+    const el = $('status');
+    el.textContent = s.starting ? '載入中…' : (s.loaded ? `已載入：${s.loaded}` : '閒置（未佔顯存）');
+    el.className = 'pill' + (s.loaded ? ' on' : '');
+    $('log').textContent = s.log || '（尚無）';
+  } catch {}
+}
+
+if (new URLSearchParams(location.search).has('embed')) document.body.classList.add('embed');
+(async function init() {
+  cfg = await base('/api/config');
+  $('baseUrl').textContent = `http://127.0.0.1:${location.port || cfg.listen_port}/v1/chat/completions`;
+  for (const k of ['llama_server', 'gguf_dir', 'load_timeout', 'listen_port', 'listen_host', 'api_key']) $(k).value = cfg[k] ?? '';
+  const ips = cfg.lan_ips || [];
+  $('hostList').innerHTML = ['127.0.0.1', '0.0.0.0', ...ips].map(h => `<option value="${esc(h)}">`).join('');
+  const lh = cfg.listen_host || '127.0.0.1', lp = cfg.listen_port || 1235;
+  const shown = lh === '0.0.0.0' ? ips : (lh.startsWith('127.') || lh === 'localhost' ? [] : [lh]);
+  $('lanUrls').textContent = shown.length ? shown.map(ip => `http://${ip}:${lp}/v1`).join('　') : '未開放（目前只限本機）';
+  $('idle_mode').value = Number(cfg.idle_seconds) > 0 ? 'custom' : '0';
+  $('idle_seconds').value = cfg.idle_seconds || 60;
+  idleChanged();
+  await scan(true);
+  renderRows();
+  rowsReady = true;
+  $('rows').addEventListener('input', e => {
+    if (e.target.classList.contains('name')) refreshTestModels();
+    if (e.target.classList.contains('moe') || e.target.classList.contains('model')) moeInfo(e.target.closest('tr'));
+  });
+  $('rows').addEventListener('change', e => { if (e.target.classList.contains('model')) moeInfo(e.target.closest('tr')); });
+  poll(); setInterval(poll, 3000);
+})();
+</script>
+</body>
+</html>

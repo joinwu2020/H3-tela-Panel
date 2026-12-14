@@ -542,6 +542,93 @@ def _local_session(s: dict, want_images: bool, work):
             proc.kill()
 
 
+# ---------------------------------------------------------------- llama_on_demand plugin (plugins/llama_on_demand)
+
+def _lod_dir() -> Path:
+    from . import core as _core
+    return _core.PLUGINS / "llama_on_demand"
+
+
+def lod_config() -> dict:
+    import json as _json
+    try:
+        return _json.loads((_lod_dir() / "llama_on_demand.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {"listen_port": 1235}
+
+
+def lod_local_ips() -> list[str]:
+    import socket
+    ips: list[str] = []
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as so:
+            so.connect(("192.168.255.255", 1))
+            ips.append(so.getsockname()[0])
+    except OSError:
+        pass
+    try:
+        ips += socket.gethostbyname_ex(socket.gethostname())[2]
+    except OSError:
+        pass
+    return ips
+
+
+def lod_is_local(host: str) -> bool:
+    return host in ("localhost", "0.0.0.0", "::1") or host.startswith("127.") or host in lod_local_ips()
+
+
+def lod_base(cfg: dict | None = None) -> str:
+    """Address H3 Panel should call: loopback unless the plugin listens on one specific (LAN) IP."""
+    cfg = cfg or lod_config()
+    return f"http://127.0.0.1:{cfg.get('listen_port', 1235)}"   # the plugin always listens on loopback too
+
+
+def lod_ensure(base: str, wait: float = 20) -> bool:
+    """If `base` is the plugin's address and nothing answers there, start the plugin (no browser) and wait."""
+    import re as _re
+    import subprocess
+    import sys
+    import time as _t
+    import urllib.request
+    m = _re.match(r"https?://([^/:]+):(\d+)", base or "")
+    script = _lod_dir() / "llama_on_demand.py"
+    if not m or int(m.group(2)) != int(lod_config().get("listen_port", 1235)):
+        return False
+    host = m.group(1)
+    url = f"http://{host}:{m.group(2)}/health"
+
+    def up() -> bool:
+        try:
+            with urllib.request.urlopen(url, timeout=2) as r:
+                return r.status == 200
+        except Exception:  # noqa: BLE001
+            return False
+
+    if up():
+        return True
+    if not script.is_file() or not lod_is_local(host):
+        return False                    # plugin on another LAN machine: start it there yourself
+    exe = sys.executable
+    if exe.lower().endswith("pythonw.exe"):
+        exe = exe[:-11] + "python.exe"
+    if os.name == "nt":
+        # Own minimized console window (like `start "llama_on_demand" /min ...`), so llama-server logs stay visible.
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 7              # SW_SHOWMINNOACTIVE: minimized, does not steal focus
+        subprocess.Popen([exe, str(script), "--no-browser"], cwd=str(script.parent),
+                         creationflags=subprocess.CREATE_NEW_CONSOLE, startupinfo=si)
+    else:
+        subprocess.Popen([exe, str(script), "--no-browser"], cwd=str(script.parent),
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    end = _t.time() + wait
+    while _t.time() < end:
+        if up():
+            return True
+        _t.sleep(0.5)
+    return False
+
+
 def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = None) -> str:
     """Plain OpenAI-compatible chat call to the T8 API settings (base / model / key / extra JSON)."""
     import json as _json
@@ -549,6 +636,7 @@ def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = Non
     base = str(s.get("t8_api_base") or "").strip().rstrip("/")
     if not base:
         raise T8Error("t8_no_api")
+    lod_ensure(base)                    # llama_on_demand plugin: start it if it is the target and not running
     url = base if base.endswith("/chat/completions") else (base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))
     body = {"model": s.get("t8_api_model") or "", "temperature": 0.35, "max_tokens": 3000,
             "messages": [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images or [])}]}
@@ -576,6 +664,8 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     brief = str(values.get("prompt") or "").strip()
     if not brief:
         raise T8Error("err_prompt")
+    if s.get("t8_source") != "local":
+        lod_ensure(str(s.get("t8_api_base") or ""))      # T8 node / direct API may point at llama_on_demand
     if mode == "remake" and values.get("variant", "swap") == "swap":
         return _swap_prompt(values, brief, s)
     if mode == "remake":

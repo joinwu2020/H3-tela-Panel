@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-11-1
+# H3 Panel 2026-12-14
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -258,6 +258,7 @@ tabs/                    每個分頁一個 .py（ORDER 決定順序）
   tab_queue.py  tab_settings.py  tab_tools.py
 locales/                 zh-TW.json / zh-CN.json / en.json
 plugins/                 你的其他腳本（.py / .pyw / .bat），「工具」分頁一鍵執行
+  llama_on_demand.bat    llama.cpp 按需啟動代理（設定存在 llama_on_demand/llama_on_demand.json）
 tela/bin/                放 tela.exe（不在 repo 內）
 python/                  安裝程式建立的 Python（不在 repo 內）
 data/                    settings.json、history.json、saved/、各分頁上次內容（不在 repo 內）
@@ -323,6 +324,24 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261214
+- Viggle 換人 / 編輯不再少幀：裁切後的引導影片尾端複製最後一幀補到 tela 的 17k+5，生成後把輸出裁回原本幀數（長度、對白、聲音與原片一致；做法參考 Tela-H3-Studio v0.4.14）
+- 新增 SelfLift 潛空間放大（tela 0.5.20 `--latent-upscaler`）：文生影片、首尾幀、多參考的「生成設定」可選 3d-conv / lms、x1.5 / x2；依總步數自動拆成 S1+S2（6→4+2、8→6+2）。模型放 `models/latent_upscale_models`（`minimax_h3_latent_upscaler_3d_conv_v1_*.safetensors`、`h3_upscaler_lms_v0.1*.safetensors`）。不能和分窗、Viggle 同時用；同時選了像素放大時，完成後自動排第二段 `--upscaler` 任務
+- Dial 新增「第 1 個 Dial 加 :hold」（`--dial 名稱:強度:hold`）
+- H3 Panel 自動啟動 llama_on_demand 時改開獨立的最小化 Console 視窗（同 `start "llama_on_demand" /min`），可直接看 llama-server 日誌
+- llama_on_demand 可自訂監聽位址：127.0.0.1（只限本機）、0.0.0.0 或本機區網 IP（192.168.x.x），可設 API key；區網只開放 /v1 API，設定頁與管理功能只限本機。H3 Panel 也可把 T8 API 位址指向別台電腦的外掛（如 `http://192.168.1.20:1235/v1`），那台要自己先啟動；填指定 IP 時代理會同時監聽 127.0.0.1，本機設定頁照常可開
+- 新增外掛 `plugins/llama_on_demand`（llama.cpp 按需啟動代理）：對外是 OpenAI 相容 API `http://127.0.0.1:1235/v1`，有請求才啟動 llama-server、用完關閉釋放顯存；網頁設定頁選 llama-server、GGUF、mmproj、上下文、GPU 層數。「工具」分頁執行 `llama_on_demand.bat`，或在「設定 → T8」按「使用 llama_on_demand 外掛」一鍵填好 API；優化提示詞時外掛沒在跑會自動啟動。每個模型可設「MoE→CPU %」：大型 MoE GGUF（如 Qwen 35B-A3B）把前 N% 層的專家權重留在系統記憶體（`--n-cpu-moe`，100% = `--cpu-moe`），層數自動從 GGUF 讀取
+
+### 20261213
+- 配合 tela v0.5.20：
+  - 多參考 / 換人：新增「風格參考（只給提示詞）」→ `--ref 檔案:prompt`（只給 Qwen3-VL 看，不佔畫面與 DiT）；「參考圖尺寸」auto / match / max / 指定 MP（`--ref 圖:max` 等）
+  - 文生影片、首尾幀、多參考：新增 ControlNet（`--controlnet 模型:強度:開始:結束 --control 深度/姿勢/Canny 影片或圖`；只支援 INT8 / BF16 主模型，不能和分窗同時用）
+  - 生圖、文生影片、首尾幀、多參考：新增 Dial 調控向量（`--dial 名稱:強度`，models/dials）
+  - 放大新增 `relayvsr:x4`（生成後放大選項）
+- 長片分窗改為官方做法：窗長可選 124 / 141（官方）或 294 / 362（12 / 15 秒）、重疊 22、`--window-blend warmup:4:5`（有引導影片時 `average`）；秒數上限提高到 60 秒
+- 用到放大、ControlNet、Dial、分窗的任務一律用 render 執行
+- 「生成設定」折疊區：ControlNet、Dial、風格參考也收在裡面
 
 ### 20261211-1
 - 支援 tela v0.5.19 的 2D / 3D 放大（`--upscaler`，需要 tela ≥ 0.5.19 與對應模型）：

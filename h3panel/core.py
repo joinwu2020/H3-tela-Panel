@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261211-1"
+PANEL_VERSION = "20261214"
 import hashlib
 import json
 import os
@@ -157,7 +157,7 @@ class I18n:
 # ---------------------------------------------------------------- H3 constants (from H3-tela Studio)
 
 FPS = 24
-VALID_FRAMES = [17 * (k + 1) + 5 for k in range(35)]          # 22 … 600 (H3 needs 17k+5)
+VALID_FRAMES = [17 * (k + 1) + 5 for k in range(85)]          # 22 … 1450 (H3 needs 17k+5; > 651 needs windows)
 K8 = "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0"
 K6 = "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0"
 K25 = ("1.0,0.986,0.972,0.957,0.940,0.923,0.905,0.885,0.864,0.842,0.818,0.792,0.765,0.735,0.702,0.667,"
@@ -327,6 +327,31 @@ def is_complete_prompt(text: str) -> bool:
     return bool(_COMPLETE_PROMPT_RE.search(text or ""))
 
 
+def _split_latent_steps(total: int) -> tuple[int, int]:
+    """Stage-1 (low-res, high noise) + stage-2 (high-res) steps for --latent-upscaler <S1>+<S2>."""
+    table = {2: (1, 1), 3: (2, 1), 4: (3, 1), 5: (3, 2), 6: (4, 2), 8: (6, 2), 15: (10, 5), 25: (17, 8)}
+    if total in table:
+        return table[total]
+    s2 = max(1, round(total * 0.3))
+    return max(1, total - s2), s2
+
+
+def find_latent_upscaler(kind: str, s: "Settings") -> str:
+    """models/latent_upscale_models: 3d-conv = minimax_h3_latent_upscaler_3d_conv_v1_*.safetensors,
+    lms = h3_upscaler_lms_v0.1*.safetensors."""
+    try:
+        d = models_dir(s) / "latent_upscale_models"
+    except Exception:  # noqa: BLE001
+        return ""
+    if not d.is_dir():
+        return ""
+    for f in sorted(d.rglob("*.safetensors")):
+        n = f.name.lower()
+        if (kind == "lms" and "lms" in n) or (kind != "lms" and "3d_conv" in n and "lms" not in n):
+            return str(f)
+    return ""
+
+
 def refmod_specs(paths: list[str], strength: float, s: "Settings") -> list[str]:
     """--refmod name[:strength]; files inside models/refmods go by name, others by (ASCII) path."""
     out = []
@@ -395,6 +420,9 @@ PRESETS: dict[str, list[dict[str, Any]]] = {
 }
 
 # Form schema shared by every UI. type: combo / text / multiline / int / float / check / file / files
+
+# context windows (tela long-video): official 124 / 141, plus 12 s / 15 s windows; overlap 22
+WINDOWS = ["off", "124", "141", "294", "362"]
 MODES: dict[str, dict[str, Any]] = {
     "img": {"image": True, "ckpt_hint": r"h3[-_]?image|image", "fields": [
         {"key": "pics", "type": "files", "kind": "image", "optional": True},
@@ -405,16 +433,16 @@ MODES: dict[str, dict[str, Any]] = {
     "t2v": {"ckpt_hint": r"fl2va", "fields": [
         {"key": "ratio", "type": "combo", "options": VIDEO_RATIOS, "default": "16:9"},
         {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
-        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 25},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 60},
         {"key": "audio", "type": "combo", "options": ["generate", "none"], "default": "generate"},
-        {"key": "window", "type": "check", "default": False},
+        {"key": "window", "type": "combo", "options": WINDOWS, "default": "off"},
     ]},
     "fl": {"ckpt_hint": r"fl2va", "fields": [
         {"key": "first", "type": "file", "kind": "image", "optional": True},
         {"key": "last", "type": "file", "kind": "image", "optional": True},
         {"key": "ratio", "type": "combo", "options": ["auto", *VIDEO_RATIOS], "default": "auto"},
         {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
-        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 25},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 60},
         {"key": "audio", "type": "combo", "options": ["generate", "none"], "default": "generate"},
     ]},
     "ref": {"ckpt_hint": r"ref2va|singularity", "fields": [
@@ -423,9 +451,9 @@ MODES: dict[str, dict[str, Any]] = {
         {"key": "audio_file", "type": "file", "kind": "audio", "optional": True},
         {"key": "ratio", "type": "combo", "options": ["auto", *VIDEO_RATIOS], "default": "auto"},
         {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
-        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 25},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 60},
         {"key": "audio", "type": "combo", "options": ["forced", "generate", "none"], "default": "forced"},
-        {"key": "window", "type": "check", "default": False},
+        {"key": "window", "type": "combo", "options": WINDOWS, "default": "off"},
     ]},
 }
 MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
@@ -450,11 +478,40 @@ MODES["ref"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "re
 MODES["ref"]["fields"].insert(2, {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1})
 
 # tela ≥ 0.5.19: chained 2D / 3D upscale after generation (generator is deloaded first)
-UPSCALERS = ["off", "relayvsr:x2", "seedvr2:x2", "seedvr2-7b:x2"]
+UPSCALERS = ["off", "relayvsr:x2", "relayvsr:x4", "seedvr2:x2", "seedvr2-7b:x2"]
 for _m in MODES.values():
     _m["fields"].append({"key": "upscaler", "type": "combo", "options": UPSCALERS, "default": "off"})
 # standalone upscale jobs (tab_upscale.py) — no checkpoint, no prompt
 MODES["upscale"] = {"ckpt_hint": "", "upscale": True, "fields": []}
+
+# tela 0.5.20 additions -----------------------------------------------------------------------------------------
+# prompt-only refs (--ref <path>:prompt): Qwen3-VL sees them, no VAE / DiT rows (mood, style, lighting)
+MODES["ref"]["fields"].insert(1, {"key": "prompt_refs", "type": "files", "kind": "upmedia", "optional": True})
+# image ref sizing: auto (= match, ComfyUI ref_image_size="match") / max (short edge ≤ 2048) / explicit
+MODES["ref"]["fields"].append({"key": "pic_size", "type": "combo", "options": ["auto", "match", "max", "0.92mp", "0.5mp"],
+                               "default": "auto"})
+# ControlNet (MiniMax-H3 video, INT8 / BF16 DiT only; not with context windows)
+for _k in ("t2v", "fl", "ref"):
+    MODES[_k]["fields"] += [
+        {"key": "control", "type": "file", "kind": "upmedia", "optional": True},
+        {"key": "controlnet", "type": "file", "kind": "cnet", "optional": True},
+        {"key": "cn_strength", "type": "float", "default": 1.0, "min": -10, "max": 10},
+        {"key": "cn_start", "type": "float", "default": 0.0, "min": 0, "max": 1},
+        {"key": "cn_end", "type": "float", "default": 1.0, "min": 0, "max": 1},
+    ]
+# SelfLift latent upscaler (tela 0.5.20 --latent-upscaler): two-stage sampling, low-res S1 + high-res S2
+for _k in ("t2v", "fl", "ref"):
+    MODES[_k]["fields"] += [
+        {"key": "latent_up", "type": "combo", "options": ["off", "3d-conv", "lms"], "default": "off"},
+        {"key": "latent_scale", "type": "combo", "options": ["x1.5", "x2"], "default": "x2"},
+    ]
+# training-free steering vectors (--dial name[:strength])
+for _k in ("img", "t2v", "fl", "ref"):
+    MODES[_k]["fields"] += [
+        {"key": "dials", "type": "files", "kind": "dial", "optional": True},
+        {"key": "dial_strength", "type": "float", "default": 1.0, "min": -10, "max": 10},
+        {"key": "dial_hold", "type": "check", "default": False},
+    ]
 
 # Fields every mode has (rendered by the UI around the mode fields)
 COMMON_FIELDS = [
@@ -469,6 +526,8 @@ EXT = {"refmod": (".safetensors",), "image": (".png", ".jpg", ".jpeg", ".webp", 
        "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
 EXT["media"] = EXT["image"] + EXT["video"] + EXT["audio"]
 EXT["upmedia"] = EXT["video"] + EXT["image"]
+EXT["cnet"] = (".safetensors",)
+EXT["dial"] = (".safetensors", ".gguf", ".pt")
 
 
 def default_values(mode: str) -> dict[str, Any]:
@@ -773,14 +832,34 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
                 raise JobError("err_ref_need")
             if rms:
                 req["refmods"] = rms
-            req["refs"] = [A(p) for p in pics] + ([A(video)] if video else []) \
-                + ([A(v["audio_file"])] if v.get("audio_file") else [])
+            ps = str(v.get("pic_size") or "auto")
+            suf = "" if ps == "auto" else ":" + ps
+            req["refs"] = [A(p) + suf for p in pics] + ([A(video)] if video else []) \
+                + ([A(v["audio_file"])] if v.get("audio_file") else []) \
+                + [A(p) + ":prompt" for p in (v.get("prompt_refs") or [])]
             if audio == "forced" and not (video or v.get("audio_file")):
                 audio = "generate"                      # no original sound to keep
         req["audio"] = audio
         req["crf"] = int(s.get("crf") or 12)
-        if v.get("window") and frames > 141:
-            req.update(window_frames=141, window_overlap=39, cfg=1.0)   # tela: windows need CFG 1
+        win = str(v.get("window") or "off")
+        if win in ("True", "true", "1"):
+            win = "141"                                   # older saved setups had a checkbox
+        if win not in ("off", "False", "false", "0", "") and frames > int(win):
+            guided = mode == "ref" and bool(v.get("video"))
+            # official tela long-video recipes: overlap 22; warmup:4:5 (0-history samplers) or average for guided swaps
+            req.update(window_frames=int(win), window_overlap=22, cfg=1.0,
+                       window_blend="average" if guided else "warmup:4:5")
+        if v.get("control") or v.get("controlnet"):
+            if not (v.get("control") and v.get("controlnet")):
+                raise JobError("err_cn_pair")
+            if "window_frames" in req:
+                raise JobError("err_cn_window")
+            if re.search(r"int4|nvfp4|w4a8", Path(ck).name, re.I):
+                raise JobError("err_cn_quant")
+            st = [float(v.get(k) if v.get(k) not in ("", None) else d) for k, d in
+                  (("cn_strength", 1.0), ("cn_start", 0.0), ("cn_end", 1.0))]
+            req["controlnet"] = A(v["controlnet"]) + ":" + ":".join(f"{x:g}" for x in st)
+            req["control"] = A(v["control"])
     if v.get("prompt_neg") and float(req.get("cfg", 1)) > 1:
         req["prompt_neg"] = v["prompt_neg"]
     req["out"] = str(out_path)
@@ -792,10 +871,35 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
     profile = {"no_lora": bool(spec.get("remake")), "checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
                "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": s.get("text_encoder") or "",
                "extra": extra, "models": A(str(models_dir(s)))}
+    if v.get("dials"):
+        ds = float(v.get("dial_strength") if v.get("dial_strength") not in ("", None) else 1.0)
+        req["dials"] = [A(d) + f":{ds:g}" + (":hold" if v.get("dial_hold") and i == 0 else "")
+                        if (abs(ds - 1) > 1e-9 or (v.get("dial_hold") and i == 0)) else A(d)
+                        for i, d in enumerate(v["dials"])]
+    lu = str(v.get("latent_up") or "off")
+    if lu != "off" and not spec.get("remake"):
+        if "window_frames" in req:
+            raise JobError("err_lu_window")
+        f = find_latent_upscaler(lu, s)
+        if not f:
+            raise JobError("err_lu_missing_" + ("lms" if lu == "lms" else "3d"))
+        total = (len(str(req["options_knots"]).split(",")) - 1) if req.get("options_knots") else 0
+        for o in req.get("options", []):
+            if o.startswith("knots="):
+                total = len(o[6:].split(",")) - 1
+        if req.get("knots"):
+            total = len(str(req["knots"]).split(",")) - 1
+        total = total or int(req.get("steps") or 0) or 6
+        s1, s2 = _split_latent_steps(total)
+        req["latent_upscaler"] = f"{A(f)}:{s1}+{s2}:{v.get('latent_scale') or 'x2'}"
     up = str(v.get("upscaler") or "off").strip()
+    chain = ""
     if up and up != "off":
-        req["upscaler"] = up
-    return {"profile": profile, "req": req, "prep": prep}
+        if req.get("latent_upscaler"):
+            chain = up          # tela refuses both in one run: pixel upscale runs as a second job afterwards
+        else:
+            req["upscaler"] = up
+    return {"profile": profile, "req": req, "prep": prep, "chain_upscale": chain}
 
 
 def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> list[list]:
@@ -850,7 +954,8 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     cmd = [tela_exe(s), "render", *_profile_flags(pr)]
     for q in r.get("quant", []):
         cmd += ["--quant", q]
-    for k in ("size", "frames", "audio", "crf", "sampler", "cfg", "steps", "window_frames", "window_overlap", "seed"):
+    for k in ("size", "frames", "audio", "crf", "sampler", "cfg", "steps", "window_frames", "window_overlap",
+              "window_blend", "seed"):
         if k in r:
             val = f"{r[k]:g}" if isinstance(r[k], float) else str(r[k])
             cmd += ["--" + k.replace("_", "-"), val]
@@ -865,6 +970,12 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
         cmd += ["--pix-fmt", r["pix_fmt"]]
     if r.get("upscaler"):
         cmd += ["--upscaler", r["upscaler"]]
+    if r.get("latent_upscaler"):
+        cmd += ["--latent-upscaler", r["latent_upscaler"]]
+    if r.get("controlnet"):
+        cmd += ["--controlnet", r["controlnet"], "--control", r["control"]]
+    for d in r.get("dials", []):
+        cmd += ["--dial", d]
     for k in ("first_frame", "last_frame"):
         if r.get(k):
             cmd += ["--" + k.replace("_", "-"), r[k]]
@@ -1514,16 +1625,10 @@ class Queue:
                     return
                 cmd = [f0 if c == pp["frame0"] else c for c in cmd]
             cmd = [c.replace(pp["dst"], g) for c in cmd]
-            # tela rounds --frames up to its 17k+5 grid and needs that many guide frames
-            # ("remake guide has 182 frames, 192 needed"): use the largest grid size the cropped guide covers
-            n = count_frames(pp["dst"], self.s)
-            if n and "--frames" in cmd:
-                i = cmd.index("--frames") + 1
-                want = int(cmd[i])
-                fit = max([f for f in range(5, n + 1, 17)] or [n])
-                if _grid_up(want) > n:
-                    emit(f"— guide has {n} frames: --frames {want} → {fit} —")
-                    cmd[i] = str(fit)
+            # tela needs a 17k+5 frame count: the guide was tail-padded to it in _prep_guide, render that,
+            # and the output is trimmed back to the real length afterwards (no frames lost, audio stays in sync)
+            if pp.get("grid") and "--frames" in cmd:
+                cmd[cmd.index("--frames") + 1] = str(pp["grid"])
             job["stage"] = "rendering"
             self.on_event("stage", job)
         pdir = DATA / "prompts"
@@ -1563,6 +1668,8 @@ class Queue:
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
                            "rows": PREVIEW_LAST.get("rows", []), "state": "failed" if rc else "done",
                            "out": job.get("out", "")})
+        if job["plan"].get("prep") and rc == 0 and not job.get("cancel"):
+            self._trim_output(job, emit)
         if job["plan"].get("prep"):
             Path(job["plan"]["prep"]["dst"]).unlink(missing_ok=True)      # temporary cropped guide
             if job["plan"]["prep"].get("frame0"):
@@ -1608,7 +1715,46 @@ class Queue:
         self.proc = None
         if rc != 0 or not Path(pp["dst"]).is_file() or job.get("cancel"):
             return ""
+        n = count_frames(pp["dst"], self.s)
+        want = round(float(pp["seconds"]) * FPS)
+        real = min(n, want) if n else want
+        grid = _grid_up(real)
+        pp["real"], pp["grid"] = real, grid
+        if n and n < grid:
+            emit(f"— guide {n} frames → padded to {grid} (tela 17k+5), output trimmed back to {real} —")
+            tmp = Path(pp["dst"]).with_name(Path(pp["dst"]).stem + "_pad.mp4")
+            r = subprocess.run([ff, "-y", "-v", "error", "-i", pp["dst"],
+                                "-vf", f"tpad=stop_mode=clone:stop={grid - n}", "-af", "apad",
+                                "-frames:v", str(grid), "-t", f"{grid / FPS:.4f}",
+                                "-c:v", "libx264", "-crf", "16", "-c:a", "aac", "-b:a", "192k", str(tmp)],
+                               capture_output=True, text=True, creationflags=NOWIN)
+            if r.returncode != 0 or not tmp.is_file():
+                emit((r.stderr or "")[-400:])
+                return ""
+            tmp.replace(pp["dst"])
+        elif n and n > grid:
+            pp["grid"] = grid                       # tela simply uses the first `grid` frames
         return ascii_path(pp["dst"], self.s) if os.name == "nt" else pp["dst"]
+
+    def _trim_output(self, job: dict, emit) -> None:
+        """Cut a padded render back to the guide's real frame count (exact duration of the source clip)."""
+        pp = job["plan"].get("prep") or {}
+        real, grid = pp.get("real"), pp.get("grid")
+        out = Path(job["render_to"])
+        if not real or not grid or real >= grid or not out.is_file() or out.suffix.lower() != ".mp4":
+            return
+        ff = _ff_tool("ffmpeg", self.s)
+        tmp = out.with_name(out.stem + "_trim.mp4")
+        r = subprocess.run([ff, "-y", "-v", "error", "-i", str(out), "-frames:v", str(real), "-t", f"{real / FPS:.4f}",
+                            "-c:v", "libx264", "-crf", str(int(self.s.get("crf") or 12)), "-preset", "medium",
+                            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", str(tmp)],
+                           capture_output=True, text=True, creationflags=NOWIN)
+        if r.returncode == 0 and tmp.is_file():
+            tmp.replace(out)
+            emit(f"— output trimmed to {real} frames ({real / FPS:.2f} s) —")
+        else:
+            tmp.unlink(missing_ok=True)
+            emit("— trim failed, keeping the padded output — " + (r.stderr or "")[-300:])
 
     def _worker(self) -> None:
         while True:
@@ -1622,7 +1768,9 @@ class Queue:
             # Viggle remake is a `tela render` feature (as in Tela-H3-Studio): never send it to tela serve
             # remake, standalone upscale and chained --upscaler run as one-shot `tela render`
             job["engine"] = ("render" if MODES[job["mode"]].get("remake") or MODES[job["mode"]].get("upscale")
-                             or job["plan"]["req"].get("upscaler") else self.engine())
+                             or any(job["plan"]["req"].get(k) for k in ("upscaler", "controlnet", "dials",
+                                                                         "window_frames", "latent_upscaler"))
+                             else self.engine())
             if job["engine"] == "render" and self.serve.alive():
                 self.on_event("log", {"id": job["id"], "line": "— remake runs with tela render; unloading tela serve —"})
                 self.serve.stop()             # free VRAM for the one-shot render
@@ -1639,6 +1787,13 @@ class Queue:
                     job["status"] = "cancelled"
                 elif out.is_file() and not job.get("error"):
                     job["status"] = "done"
+                    if job["plan"].get("chain_upscale"):          # SelfLift first, then pixel upscale (pass 2)
+                        try:
+                            self.submit_upscale(str(out), job["plan"]["chain_upscale"])
+                            self.on_event("log", {"id": job["id"], "line": "— pass 2: --upscaler "
+                                                  + job["plan"]["chain_upscale"] + " queued —"})
+                        except JobError:
+                            pass
                     try:
                         write_meta(job, self.s, self.serve)
                     except Exception as e:  # noqa: BLE001 - a meta file must never fail the render

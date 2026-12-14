@@ -129,7 +129,10 @@ REFMOD_DIR = {"path": ""}       # models/refmods (set by the app)
 
 
 def _initial(kind: str = "") -> dict:
-    d = REFMOD_DIR["path"] if kind == "refmod" and REFMOD_DIR["path"] else INITIAL_DIR["path"]
+    sub = {"refmod": "refmods", "cnet": "model_patches", "dial": "dials"}.get(kind)
+    d = str(Path(REFMOD_DIR["path"]).parent / sub) if sub and REFMOD_DIR["path"] else INITIAL_DIR["path"]
+    if sub and not Path(d).is_dir():
+        d = INITIAL_DIR["path"]
     return {"initialdir": d} if d and Path(d).is_dir() else {}
 
 
@@ -392,12 +395,14 @@ class ModeForm(ttk.Frame):
         r += 1
         # materials stay visible; every other option sits in a fold-away box so the file lists and the prompt
         # get the room (open / closed is remembered per tab)
-        keep = lambda f: f["type"] in ("files", "file") or f["key"] == "variant"   # noqa: E731  (swap / edit stays visible)
+        adv_files = {"control", "controlnet", "dials", "prompt_refs"}   # optional extras live in the fold too
+        keep = lambda f: (f["type"] in ("files", "file") and f["key"] not in adv_files) \
+            or f["key"] == "variant"  # noqa: E731  (swap / edit stays visible)
         mats = [f for f in self.spec["fields"] if keep(f)]
         opts = [f for f in self.spec["fields"] if not keep(f)]
         for f in mats:
             self._field(r, f)
-            self.rowconfigure(r, weight=1 if f["type"] == "files" else 0)
+            self.rowconfigure(r, weight=1 if f["type"] == "files" else 0, minsize=80 if f["type"] == "files" else 0)
             r += 1
         if opts:
             self.adv_open = tk.BooleanVar(value=bool(self.app.settings.get("fold_open_" + self.mode, False)))
@@ -554,7 +559,10 @@ class ModeForm(ttk.Frame):
         self.seed.set(str(v.get("seed", -1)))
         for f in self.spec["fields"]:
             if f["key"] in v:
-                self.widgets[f["key"]].set(v[f["key"]])
+                val = v[f["key"]]
+                if f["type"] == "combo" and str(val) not in [str(o) for o in f["options"]]:
+                    val = {"True": "141"}.get(str(val), f["default"])      # e.g. the old window checkbox
+                self.widgets[f["key"]].set(val)
 
     # ---- saved setups (data/saved/<mode>.json)
     def _saved_file(self) -> Path:

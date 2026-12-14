@@ -5,3 +5,6 @@ outputs/
 __pycache__/
 *.pyc
 notes.md
+plugins/llama_on_demand/llama_on_demand.json
+plugins/llama_on_demand/*.log
+plugins/llama_on_demand/*.tmp

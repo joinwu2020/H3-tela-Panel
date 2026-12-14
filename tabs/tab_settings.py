@@ -58,6 +58,11 @@ class SettingsTab(ttk.Frame):
             if sec == "sec_t8":
                 ttk.Label(box, text=self.t("t8_note"), foreground="#666", wraplength=900, justify="left").grid(
                     row=len(fields), column=0, columnspan=4, sticky="w", pady=(6, 0))
+                lod = ttk.Frame(box)
+                lod.grid(row=len(fields) + 1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+                ttk.Button(lod, text=self.t("lod_use"), command=self.use_lod).pack(side="left")
+                ttk.Button(lod, text=self.t("lod_open"), command=self.open_lod).pack(side="left", padx=6)
+                ttk.Label(lod, text=self.t("lod_hint"), foreground="#888").pack(side="left", padx=6)
 
         lang = ttk.LabelFrame(body, text=self.t("s_language"), padding=10)
         lang.pack(fill="x")
@@ -110,6 +115,24 @@ class SettingsTab(ttk.Frame):
         p = filedialog.askdirectory() if kind == "dir" else filedialog.askopenfilename(filetypes=[("exe", "*.exe"), ("*", "*.*")])
         if p:
             var.set(p)
+
+    def use_lod(self):
+        """Point T8 / prompt enhancement at the llama_on_demand plugin (OpenAI API, llama-server per request)."""
+        from h3panel import t8_bridge
+        cfg = t8_bridge.lod_config()
+        self.vars["t8_source"].set("api")
+        self.vars["t8_api_base"].set(t8_bridge.lod_base(cfg) + "/v1")
+        self.vars["t8_api_model"].set(cfg.get("default_model") or "")
+        self.vars["t8_api_key"].set(cfg.get("api_key") or "")
+        self.apply()
+
+    def open_lod(self):
+        """Start the plugin if needed and open its settings page."""
+        import webbrowser
+        from h3panel import t8_bridge
+        port = t8_bridge.lod_config().get("listen_port", 1235)
+        t8_bridge.lod_ensure(t8_bridge.lod_base() + "/v1", wait=8)
+        webbrowser.open(f"http://127.0.0.1:{port}/")      # settings page is local-only
 
     def apply(self):
         s = self.app.settings
