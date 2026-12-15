@@ -386,7 +386,8 @@ class ModeForm(ttk.Frame):
         ids = [p["id"] for p in core.PRESETS[self.mode]]
         self.preset_box = ttk.Combobox(self, state="readonly", values=[self.t("preset_" + i) for i in ids], width=24)
         self.preset_box.grid(row=r, column=1, sticky="w", pady=3)
-        self.preset_box.bind("<<ComboboxSelected>>", lambda e: self.preset.set(ids[self.preset_box.current()]))
+        self.preset_box.bind("<<ComboboxSelected>>", lambda e: (self.preset.set(ids[self.preset_box.current()]),
+                                                                self._match_preset_ckpt()))
         self._preset_ids = ids
         r += 1
         self._label(r, "lora")
@@ -502,6 +503,20 @@ class ModeForm(ttk.Frame):
             self.ckpt_box.current(cks.index(cur))
         elif cks and not self.ckpt.get():
             self.ckpt_box.current(0)
+
+    def _match_preset_ckpt(self) -> None:
+        """Each sampling school has its paired checkpoint (pi-H3 → FL2VA INT8, Pika → Ref2VA …): switch to it."""
+        import re
+        pr = next((p for p in core.PRESETS[self.mode] if p["id"] == self.preset.get()), {})
+        pat = pr.get("ckpt")
+        if not pat or re.search(pat, Path(self.ckpt_path()).name, re.I):
+            return
+        for i, p in enumerate(getattr(self, "_ck_paths", [])):
+            if re.search(pat, Path(p).name, re.I):
+                self.ckpt_box.current(i)
+                self.app.status(self.t("ckpt_follow_preset", name=Path(p).name))
+                return
+        self.app.status(self.t("ckpt_preset_missing"))
 
     def _match_variant(self) -> None:
         want = str(self.widgets["variant"].get() or "").lower()

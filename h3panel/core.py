@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261215"
+PANEL_VERSION = "20261216"
 import hashlib
 import json
 import os
@@ -95,7 +95,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tela_port": 8765,
     "serve_idle_min": 0,       # stop serve after N idle minutes to free VRAM (0 = never)
     "input_dir": "",           # default folder for file pickers (files are used in place, never copied)
-    "metadata": "embed",       # tela 0.5.21 --metadata embed|sidecar|none
+    "metadata": "embed",
+    "t8_engine": "auto",       # prompt enhance: auto = official H3 guide for windowed clips, T8 node otherwise       # tela 0.5.21 --metadata embed|sidecar|none
     "preview": "on",           # tela render --preview on → separate live preview window
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
     "t8_source": "api",        # api | local
@@ -394,19 +395,52 @@ def image_size(ratio: str, mp: float) -> str:
 
 
 # Presets: id -> sampler options + LoRAs to add (looked up by file name inside models/loras)
+# Tela-H3-Studio v0.5.1 "推理流派" (six built-in recipes) — independent re-implementation, same parameters.
+KCZX15 = "1,0.99,0.975,0.95,0.915,0.87,0.81,0.735,0.645,0.545,0.435,0.325,0.22,0.13,0.055,0"
+ANYFLOW_FL = "re:anyflow.*(fl2v|t2v)||re:anyflow"
+ANYFLOW_REF = "re:anyflow.*ref2v||re:anyflow"
+PIKA_FL = "re:pika.*(fl2v|t2v)||re:pika"
+DWD_PIH3 = "re:pi[_-]?h3||re:dwd"
+
+
+CK_FL = r"fl2va"
+CK_REF = r"singularity.*ref2va|ref2va"
+CK_FL_INT8 = r"fl2va.*int8|int8.*fl2va"
+
+
+def _schools(turbo: str, anyflow: str, pika: str, ref: bool = False) -> list[dict[str, Any]]:
+    """`ckpt` = the checkpoint each school is paired with (tela presets/anyflow2-*.txt, default.txt, Studio v0.5.1);
+    picking the preset in the UI switches the checkpoint to the first match."""
+    own = CK_REF if ref else CK_FL
+    return [
+        {"id": "lightx2v8", "sampler": "euler", "cfg": 1, "steps": 8, "shift": "6/3", "loras": [turbo], "ckpt": own},
+        {"id": "anyflow2", "sampler": "euler", "cfg": 1, "steps": 4, "shift": "12/3", "loras": [anyflow], "ckpt": own},
+        {"id": "pika6", "sampler": "lcm", "cfg": 1, "knots": K6, "loras": [pika], "ckpt": CK_REF},
+        {"id": "czx15", "sampler": "euler", "cfg": 1, "knots": KCZX15, "render": True, "ckpt": own,
+         "extra": ["--spark-tau", "1.3", "--spark-warmup", "0.2", "--spark-min-rows", "12288"]},
+        {"id": "native25", "sampler": "euler", "cfg": 1, "steps": 25, "render": True, "ckpt": own,
+         "extra": ["--step-cache", "tea", "--step-cache-thresh", "0.15"]},
+        {"id": "pih3", "sampler": "piflow", "cfg": 1, "steps": 4, "render": True, "dwd": DWD_PIH3, "ckpt": CK_FL_INT8},
+    ]
+
+
 PRESETS: dict[str, list[dict[str, Any]]] = {
     "ref": [
-        {"id": "pika6", "sampler": "lcm", "cfg": 1, "knots": K6, "loras": [PIKA_REF]},      # official Pika H3 Flex
+        *_schools(TURBO_REF, ANYFLOW_REF, PIKA_REF, ref=True)[:2],
+        {"id": "pika6", "sampler": "lcm", "cfg": 1, "knots": K6, "loras": [PIKA_REF], "ckpt": CK_REF},  # Pika H3 Flex
+        *_schools(TURBO_REF, ANYFLOW_REF, PIKA_REF, ref=True)[3:],
         {"id": "turbo8", "sampler": "euler", "cfg": 1, "knots": K8, "loras": [TURBO_REF]},
         {"id": "default"},
         {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "6/3"},     # undistilled base
     ],
     "fl": [
+        *_schools(TURBO_FL, ANYFLOW_FL, PIKA_FL),
         {"id": "turbo8", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K8, "loras": [TURBO_FL]},
         {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "6/3"},
         {"id": "default"},
     ],
     "t2v": [
+        *_schools(TURBO_FL, ANYFLOW_FL, PIKA_FL),
         {"id": "turbo8", "sampler": "euler", "cfg": 1, "shift": "6/3", "knots": K8, "loras": [TURBO_FL]},
         {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "6/3"},
         {"id": "default"},
@@ -702,6 +736,14 @@ def scan_models(s: Settings, refresh: bool = False) -> dict[str, list[str]]:
 
 
 def find_lora(loras: list[str], name: str) -> str:
+    """Exact file name, or `re:<regex>` alternatives separated by `||` (first that matches wins)."""
+    if name.startswith("re:"):
+        for pat in name[3:].split("||"):
+            pat = pat[3:] if pat.startswith("re:") else pat
+            hit = next((x for x in sorted(loras) if re.search(pat, Path(x).name, re.I)), "")
+            if hit:
+                return hit
+        return ""
     return next((x for x in loras if Path(x).name.lower() == name.lower()), "")
 
 
@@ -996,10 +1038,24 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         extra = shlex.split(s.get("extra_args") or "", posix=(os.name != "nt"))
     except ValueError:
         raise JobError("err_extra_args")
+    extra = list(preset.get("extra", [])) + extra
+    if preset.get("id") == "native25" and req.get("controlnet"):
+        raise JobError("err_cn_stepcache")
+    if preset.get("dwd"):                                   # pi-H3 DWD: INT8 base, single pass, no other LoRA
+        if "int8" not in Path(ck).name.lower():
+            raise JobError("err_pih3_int8")
+        if "window_frames" in req:
+            raise JobError("err_pih3_window")
+        if loras:
+            raise JobError("err_pih3_lora")
+        dwd = find_lora(models["loras"], preset["dwd"])
+        if not dwd:
+            raise JobError("err_preset_lora:pi-H3 DWD adapter")
+        extra = ["--dwd-adapter", A(dwd)] + extra
     # remake: no preset LoRA and no `--lora none` (as Studio); the user's own LoRAs (detail, skin, motion…) still apply
     profile = {"no_lora": bool(spec.get("remake")), "checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
                "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": s.get("text_encoder") or "",
-               "extra": extra, "models": A(str(models_dir(s)))}
+               "extra": extra, "models": A(str(models_dir(s))), "force_render": bool(preset.get("render"))}
     if v.get("dials"):
         ds = float(v.get("dial_strength") if v.get("dial_strength") not in ("", None) else 1.0)
         req["dials"] = [A(d) + f":{ds:g}" + (":hold" if v.get("dial_hold") and i == 0 else "")
@@ -1919,6 +1975,7 @@ class Queue:
             # remake, standalone upscale and chained --upscaler run as one-shot `tela render`
             job["engine"] = ("render" if MODES[job["mode"]].get("remake") or MODES[job["mode"]].get("upscale")
                              or MODES[job["mode"]].get("ideogram")
+                             or job["plan"]["profile"].get("force_render")
                              or any(job["plan"]["req"].get(k) for k in ("upscaler", "controlnet", "dials",
                                                                          "window_frames", "latent_upscaler", "dub",
                                                                          "extend", "guidance", "slg"))

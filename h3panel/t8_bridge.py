@@ -14,6 +14,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import re
+import subprocess
 import os
 import sys
 import threading
@@ -416,6 +417,34 @@ def remake_system_prompt(values: dict[str, Any]) -> str:
             f"repeating the same actions. {bg} Output ONLY the prompt.")
 
 
+_SMALL_CACHE: dict[str, str] = {}
+
+
+def _small_image(p: str, side: int = 1024) -> str:
+    """Big reference images blow past the LLM context (llama-server answers 400): send a ≤1024 px JPEG copy."""
+    key = f"{p}|{Path(p).stat().st_mtime_ns}"
+    if key in _SMALL_CACHE:
+        return _SMALL_CACHE[key]
+    out = p
+    try:
+        from . import core
+        ff = core._ff_tool("ffmpeg", core.Settings())
+        if ff:
+            import hashlib
+            import tempfile
+            dst = Path(tempfile.gettempdir()) / f"h3p_llm_{hashlib.sha1(key.encode()).hexdigest()[:12]}.jpg"
+            vf = f"scale='min({side},iw)':'min({side},ih)':force_original_aspect_ratio=decrease"
+            r = subprocess.run([ff, "-y", "-v", "error", "-i", p, "-vf", vf, "-frames:v", "1", "-q:v", "3", str(dst)],
+                               capture_output=True, timeout=60,
+                               creationflags=0x08000000 if os.name == "nt" else 0)
+            if r.returncode == 0 and dst.is_file():
+                out = str(dst)
+    except Exception:  # noqa: BLE001
+        pass
+    _SMALL_CACHE[key] = out
+    return out
+
+
 def _user_content(user: str, images: list[str]):
     """Text + optional pictures (<Picture N>) as OpenAI vision content."""
     if not images:
@@ -424,6 +453,7 @@ def _user_content(user: str, images: list[str]):
     import mimetypes
     content = [{"type": "text", "text": user}]
     for i, p in enumerate(images, 1):
+        p = _small_image(p)
         mime = mimetypes.guess_type(p)[0] or "image/png"
         b64 = base64.b64encode(Path(p).read_bytes()).decode()
         content += [{"type": "text", "text": f"<Picture {i}>:"},
@@ -500,7 +530,7 @@ def _local_session(s: dict, want_images: bool, work):
     given = {t.split("=", 1)[0] for t in extra if t.startswith("-")}
     # defaults like the T8 node's own launch: without -c llama-server reserves the model's full training
     # context (262k for Qwen) and dies out of memory at start
-    for names, val in ((("-c", "--ctx-size"), ["-c", "16384"]), (("-ngl", "--n-gpu-layers", "--gpu-layers"), ["-ngl", "999"]),
+    for names, val in ((("-c", "--ctx-size"), ["-c", "32768"]), (("-ngl", "--n-gpu-layers", "--gpu-layers"), ["-ngl", "999"]),
                        (("--jinja", "--no-jinja"), ["--jinja"])):
         if not given & set(names):
             cmd += val
@@ -638,8 +668,10 @@ def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = Non
         raise T8Error("t8_no_api")
     lod_ensure(base)                    # llama_on_demand plugin: start it if it is the target and not running
     url = base if base.endswith("/chat/completions") else (base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))
-    body = {"model": s.get("t8_api_model") or "", "temperature": 0.35, "max_tokens": 3000,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images or [])}]}
+    body = {"model": s.get("t8_api_model") or "", "temperature": 0.35, "max_tokens": 8192,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images or [])}],
+            # reasoning models (Qwen3/4 thinking) otherwise spend the whole budget in <think> and return empty content
+            "chat_template_kwargs": {"enable_thinking": False}}
     raw = str(s.get("t8_api_extra") or "").strip()
     if raw:
         try:
@@ -649,13 +681,24 @@ def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = Non
     rq = urllib.request.Request(url, data=_json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
                                 headers={"Content-Type": "application/json",
                                          "Authorization": "Bearer " + (s.get("t8_api_key") or "sk-local")})
-    with urllib.request.urlopen(rq, timeout=180) as r:
-        data = _json.loads(r.read().decode("utf-8", "replace"))
-    text = str(((data.get("choices") or [{}])[0].get("message") or {}).get("content") or "")
-    text = re.sub(r"(?s)<think>.*?</think>", "", text).strip()
+    import urllib.error
+    try:
+        with urllib.request.urlopen(rq, timeout=900) as r:
+            data = _json.loads(r.read().decode("utf-8", "replace"))
+    except urllib.error.HTTPError as e:              # show the server's reason, not just "400 Bad Request"
+        detail = e.read().decode("utf-8", "replace")[:1500]
+        raise T8Error("t8_http_error", f"HTTP {e.code} {url}\n{detail}") from None
+    ch = (data.get("choices") or [{}])[0]
+    msg = ch.get("message") or {}
+    raw_text = str(msg.get("content") or "")
+    text = re.sub(r"(?s)<think>.*?</think>", "", raw_text)
+    text = re.sub(r"(?s)^.*?</think>", "", text).strip()          # an unclosed/leading think block
     text = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", text).strip()
     if not text:
-        raise T8Error("t8_empty")
+        why = ch.get("finish_reason") or "?"
+        reason_len = len(str(msg.get("reasoning_content") or "")) + len(raw_text)
+        raise T8Error("t8_empty_detail", f"finish_reason={why}, thinking/raw chars={reason_len}, "
+                      f"max_tokens={body.get('max_tokens')}, usage={data.get('usage')}")
     return text
 
 
@@ -712,6 +755,31 @@ def ideogram_system_prompt(values: dict[str, Any]) -> str:
     return _IDEO_BASE.replace("{LANG}", rule) + _IDEO_TASK.get(task, _IDEO_TASK["t2i"]) + (f"\nThere are {n} input image(s), shown in order." if n else "")
 
 
+def _use_h3_skill(mode: str, values: dict[str, Any], s: dict) -> bool:
+    """official = always the MiniMax-H3 guide; t8 = always the T8 node; auto = official when the clip uses windows."""
+    return str(s.get("t8_engine") or "auto") == "official"     # auto / t8 → T8 node (auto writes long clips per window)
+
+
+def _h3_skill_prompt(mode: str, values: dict[str, Any], brief: str, s: dict) -> str:
+    from . import h3_skill
+    system, route, beats, eff = h3_skill.system_prompt(mode, values)
+    if mode == "fl":
+        pics = [p for p in (values.get("first"), values.get("last")) if p and Path(p).is_file()]
+    else:
+        pics = [p for p in (values.get("pics") or []) if p and Path(p).is_file()][:9]
+    user = f"Notes:\n{brief}\n\nWrite the prompt."
+    chat = (lambda sy, u: _local_chat(sy, u, s, pics)) if s.get("t8_source") == "local" \
+        else (lambda sy, u: _chat_direct(sy, u, s, pics))
+    with _LOCK:
+        text = h3_skill.clean(chat(system, user))
+        errs = h3_skill.validate(text, route, beats, eff)
+        if errs:                                     # one repair pass, as the official loader does
+            text2 = h3_skill.clean(chat(system, user + "\n\n" + text + "\n\n" + h3_skill.repair_note(errs, route, beats, eff)))
+            if len(h3_skill.validate(text2, route, beats, eff)) < len(errs):
+                text = text2
+    return text
+
+
 def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     """mode = img / t2v / fl / ref (the H3 Panel tabs). Returns the enhanced prompt text."""
     brief = str(values.get("prompt") or "").strip()
@@ -726,6 +794,8 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
             if s.get("t8_source") == "local":
                 return _local_chat(ideogram_system_prompt(values), user, s, pics)
             return _chat_direct(ideogram_system_prompt(values), user, s, pics)
+    if mode in ("t2v", "fl", "ref") and _use_h3_skill(mode, values, s):
+        return _h3_skill_prompt(mode, values, brief, s)
     if mode == "remake" and values.get("variant", "swap") == "swap":
         return _swap_prompt(values, brief, s)
     if mode == "remake":
@@ -791,8 +861,88 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
             kw["reference_images"] = _refs(values.get("pics") or [], 9)
             if values.get("video"):
                 kw["reference_context"] = "<Video 1> 是動作參考影片 / motion reference video."
+        if mode in ("t2v", "fl", "ref") and str(s.get("t8_engine") or "auto") == "auto":
+            from . import h3_skill
+            if h3_skill.plan_windows(values)[1] >= 2:
+                return _t8_long(h3, kw, prov, values, brief, seed)
         out = _call(h3.MiniMaxH3PromptEnhancer.execute, **kw, **prov)
         return str(tuple(out)[0]).strip()
+
+
+# ---------------------------------------------------------------- long video through the T8 node (as T8 Prompt Studio)
+# One T8 call per tela context window, with the story so far + the previous window's end state, then joined with ||.
+_LV_HEADERS = ("subject_definitions:", "summary:", "retention_analysis:", "detailed_description:",
+               "overall_soundscape:", "non_diegetic_music:", "integrated_multimodal_description:")
+
+
+def _lv_sections(text: str) -> tuple[dict, str]:
+    text = re.sub(r"^```\w*\s*|\s*```$", "", (text or "").strip())
+    pat = re.compile(r"^(%s)\s*" % "|".join(re.escape(h) for h in _LV_HEADERS), re.M)
+    parts, out = pat.split(text), {}
+    for i in range(1, len(parts) - 1, 2):
+        out[parts[i].strip()] = parts[i + 1].strip()
+    return out, text
+
+
+def _lv_ts(frames: int) -> str:
+    sec = frames / 24
+    return f"{int(sec // 60):02d}:{sec % 60:04.1f}"
+
+
+def _t8_long(h3, kw: dict, prov: dict, values: dict, brief: str, seed: int) -> str:
+    from . import core
+    total = core.frames_for(float(values.get("seconds") or 5))
+    wf = int(str(values.get("window")) if str(values.get("window")).isdigit() else 141)
+    stride = wf - 22
+    n = 1 + -(-(total - wf) // stride)
+    wins = [(min(i * stride, max(0, total - wf)), min(total, min(i * stride, max(0, total - wf)) + wf)) for i in range(n)]
+    segs, summaries, subject_defs, last_tail = [], [], "", ""
+    for i, (a, b) in enumerate(wins):
+        memory = [f"part {j + 1} ({_lv_ts(wins[j][0])}–{_lv_ts(wins[j][1])}): {summaries[j]}" for j in range(len(summaries))][-6:]
+        ctx = [f"[Instruction, do not copy into the output] Long single-take video split into {n} context windows of "
+               f"{wf / 24:.1f} seconds for tela; you are writing part {i + 1} of {n} "
+               f"(story time {_lv_ts(a)}–{_lv_ts(b)} of {_lv_ts(total)}). Write ONLY this part as a complete prompt with every "
+               "section. Start the description with [Shot 1] (no timestamp); times inside this part start at 0. Never write "
+               "window numbers, part numbers or time ranges like '@15-30s' in the prompt. 3–5 causal action beats, no "
+               "resolution or aspect ratio, no hard cut to another scene."]
+        if memory:
+            ctx.append("Story so far (earlier windows, oldest first):\n" + "\n".join(memory))
+        if last_tail:
+            ctx.append("The previous window ended in this exact state; start this window from it "
+                       "(pose, position, props, camera distance):\n" + last_tail)
+        ctx.append("Dialogue, if any: about 2–3 words per second of this part, with (S1) and <d>[Language] ... </d>; "
+                   "never split one sentence across parts.")
+        if i > 0:
+            ctx.append("Do not write any alignment / first-frame note line; start directly with the first section header.")
+        ctx.append("End this window on a calm, stable state (not the peak of an action) so the 22-frame overlap blends cleanly."
+                   if i < n - 1 else "This is the final window: bring the action to a natural ending.")
+        hard = ""
+        if subject_defs:
+            hard = ("Copy this subject_definitions block verbatim, character for character, and list every subject even "
+                    "if absent in this window:\n" + subject_defs)
+        kwi = dict(kw, prompt=f"{brief}\n\n" + "\n\n".join(ctx), duration_seconds=max(1, round(wf / 24)),
+                   seed=int(seed or 0) + i, constraints=hard)
+        if i > 0:                                    # first / last frame only anchor the ends of the whole clip
+            kwi.pop("first_frame", None)
+        if i < n - 1:
+            kwi.pop("last_frame", None)
+        out = _call(h3.MiniMaxH3PromptEnhancer.execute, **kwi, **prov)
+        text = str(tuple(out)[0] if isinstance(out, (tuple, list)) else out).strip()
+        text = re.sub(r"(?im)^\s*(window|part)\s*\d+[^\n]*\n", "", text)
+        secs, clean = _lv_sections(text)
+        if i == 0:
+            subject_defs = secs.get("subject_definitions:", "")
+        elif subject_defs and "subject_definitions:" in secs:      # every window keeps window 1's definitions verbatim
+            clean = re.sub(r"(^subject_definitions:\s*\n?)(.*?)(?=^summary:)", lambda m: m.group(1) + subject_defs + "\n\n",
+                           clean, count=1, flags=re.M | re.S)
+        if i > 0:                                    # alignment line stays in window 1 only
+            m = re.search(r"^(%s)" % "|".join(re.escape(x) for x in _LV_HEADERS), clean, re.M)
+            clean = clean[m.start():] if m else clean
+        segs.append(clean)
+        summaries.append((secs.get("summary:") or secs.get("integrated_multimodal_description:", "")[:400]).replace("\n", " "))
+        desc = secs.get("detailed_description:") or secs.get("integrated_multimodal_description:") or clean
+        last_tail = " ".join(re.split(r"(?<=[.!?。！？])\s+", desc.strip())[-2:])
+    return "\n||\n".join(segs)
 
 
 def node_info(s: dict) -> str:

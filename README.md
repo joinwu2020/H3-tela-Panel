@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-15
+# H3 Panel 2026-12-16
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -325,13 +325,28 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 
 ## 版本紀錄
 
+### 20261216
+- 參考 Tela-H3-Studio v0.5.1 的「推理流派」，文生影片、首尾幀、多參考的採樣預設新增 6 種（獨立實作，參數相同）：
+  - LightX2V 8步（首推，FL2VA 主力）：Euler 8 步、Shift 6/3、Turbo LoRA
+  - AnyFlow2 4步：Euler 4 步、Shift 12/3、AnyFlow 2.0 LoRA（依子模式自動找 ref2va / t2va 版）
+  - Pika Flex 6步：LCM 6 步曲線、Pika LoRA
+  - CZX 15步：不掛 LoRA，15 步漸進 Sigma 曲線＋Spark 保護（tau 1.3、warmup 0.2、min-rows 12288）
+  - 原生 25步：不掛 LoRA，Euler 25 步＋TeaCache（不能搭 ControlNet）
+  - pi-H3 4步：pi-H3 DWD 轉接器＋piflow 4 步，免 VAE 解碼；只限 INT8 檢查點、單次直出、不能掛其他 LoRA
+- 6 種流派各自配對檢查點：選了流派會自動切換（LightX2V / AnyFlow2 / CZX / 原生 25 → 文生影片、首尾幀用 FL2VA、多參考用 Ref2VA；Pika → Singularity Ref2VA；pi-H3 → FL2VA INT8）
+- 長片提示詞增強（預設 auto）：照 T8 Prompt Studio 的做法，透過 T8 節點逐窗各寫一段（帶入前面各窗摘要與上一窗結尾狀態、subject_definitions 每段沿用第 1 段），再用 `||` 接起來，段數＝實際分窗數；設定「影片提示詞增強方式」另可選 official（MiniMax-H3 官方寫法 base-en / ref-en 一次寫完並驗證）或 t8（一次寫完不分段）
+- 提示詞增強：預設關閉思考模式（`enable_thinking: false`，額外參數 JSON 可覆寫）；請求逾時 180→900 秒；內建 llama-server 的 context 16384→32768；回傳空白時顯示 finish_reason 與 token 用量
+- 預設改為 LightX2V 8步；原本的 Turbo 8步、標準 32步、tela 預設保留
+- 提示詞增強：參考圖先縮到 1024 px 再送 LLM；HTTP 錯誤顯示伺服器回覆的原因
+
 ### 20261215
 - 新分頁「Ideogram 4.6」（tela 0.5.21 的 Ideogram 4.6 dev）：文生圖、局部修改、2 圖換裝、角色三視圖換裝、換光線 / 場景、2–3 圖融合
   - 12 步 Euler、無 CFG；`--snapback` 自動判斷（局部修改開、換光線 / 融合關）；auto 比例時沿用第 1 張參考圖尺寸
   - 需要 `models/vae/flux2-vae.safetensors`、`models/text_encoders/qwen3vl_8b_int8_convrot.safetensors`（[ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy)）
   - 專屬提示詞風格：「提示詞增強」依用途改用 Ideogram 寫法（自然英文句子、the first / second image、要出現的文字放引號、結尾寫明不變的部分）
   - 提示詞語言可切換：純英文／英文描述＋畫面中文字／全中文（Ideogram 4.6 支援中文排版）
-  - H3 分頁不再列出 Ideogram 檢查點，Ideogram 分頁只列 Ideogram
+  - H3 分頁不再列出 Ideogram 檢查點
+- 提示詞增強：送給 LLM 的參考圖先縮到 1024 px JPEG（避免超過 context 被 400 拒絕）；HTTP 錯誤會顯示伺服器回覆的原因，Ideogram 分頁只列 Ideogram
 - 配合 tela v0.5.21：
   - 新分頁「配音（Dub）」：`--dub`，影片畫面原封不動（`-c:v copy`），依提示詞生成同步的新聲音；可指定一段對白音檔保留（`--audio voice.wav:0.4s-2.8s`），也可只輸出 .wav
   - 文生影片、首尾幀、多參考新增「續接影片」：`--extend 片段[:幀數][:at=位置][:no-audio][:soft]`，硬鎖舊片的畫面與聲音再往下生成；比例 auto 時沿用舊片尺寸；硬鎖不能搭 SelfLift（要勾軟條件）
