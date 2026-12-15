@@ -395,7 +395,7 @@ class ModeForm(ttk.Frame):
         r += 1
         # materials stay visible; every other option sits in a fold-away box so the file lists and the prompt
         # get the room (open / closed is remembered per tab)
-        adv_files = {"control", "controlnet", "dials", "prompt_refs"}   # optional extras live in the fold too
+        adv_files = {"control", "controlnet", "dials", "prompt_refs", "extend", "dub_lock"}   # optional extras live in the fold too
         keep = lambda f: (f["type"] in ("files", "file") and f["key"] not in adv_files) \
             or f["key"] == "variant"  # noqa: E731  (swap / edit stays visible)
         mats = [f for f in self.spec["fields"] if keep(f)]
@@ -487,6 +487,9 @@ class ModeForm(ttk.Frame):
         m = core.scan_models(self.app.settings, refresh=force)
         import re
         hint = re.compile(self.spec["ckpt_hint"], re.I)
+        only = self.spec.get("ckpt_only")          # Ideogram tab lists Ideogram only; H3 tabs never list Ideogram
+        m = dict(m, checkpoints=[p for p in m["checkpoints"]
+                                 if bool(re.search(only or "ideogram", Path(p).name, re.I)) == bool(only)])
         variant = str(self.widgets["variant"].get()).lower() if "variant" in self.widgets else ""
         cks = sorted(m["checkpoints"], key=lambda p: (0 if hint.search(Path(p).name) else 1,
                                                        0 if variant and variant in Path(p).name.lower() else 1,

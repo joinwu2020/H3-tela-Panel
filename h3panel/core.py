@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261214"
+PANEL_VERSION = "20261215"
 import hashlib
 import json
 import os
@@ -95,6 +95,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "tela_port": 8765,
     "serve_idle_min": 0,       # stop serve after N idle minutes to free VRAM (0 = never)
     "input_dir": "",           # default folder for file pickers (files are used in place, never copied)
+    "metadata": "embed",       # tela 0.5.21 --metadata embed|sidecar|none
     "preview": "on",           # tela render --preview on → separate live preview window
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
     "t8_source": "api",        # api | local
@@ -513,6 +514,73 @@ for _k in ("img", "t2v", "fl", "ref"):
         {"key": "dial_hold", "type": "check", "default": False},
     ]
 
+# tela 0.5.21 additions -----------------------------------------------------------------------------------------
+# --extend <clip>[:<frames>][:at=<idx>][:no-audio][:soft]: continue an existing video+audio clip seamlessly
+for _k in ("t2v", "fl", "ref"):
+    MODES[_k]["fields"] += [
+        {"key": "extend", "type": "file", "kind": "video", "optional": True},
+        {"key": "extend_frames", "type": "int", "default": 0, "min": 0, "max": 2000},
+        {"key": "extend_at", "type": "int", "default": 0, "min": -2000, "max": 2000},
+        {"key": "extend_soft", "type": "check", "default": False},
+        {"key": "extend_noaudio", "type": "check", "default": False},
+    ]
+# --guidance / --slg: composable guidance for the undistilled base (cfg > 1, single pass)
+GUIDANCE = ["off", "zero-star", "apg", "tcfg", "zero-star,tcfg", "zero-star,tcfg,norm=1.0"]
+for _k in ("t2v", "fl", "ref"):
+    MODES[_k]["fields"] += [
+        {"key": "guidance", "type": "combo", "options": GUIDANCE, "default": "off"},
+        {"key": "slg", "type": "text", "default": ""},
+    ]
+# --dub <video>: new synchronized soundtrack on an existing video, video stream copied untouched (-c:v copy)
+MODES["dub"] = {"ckpt_hint": r"ref2va|singularity|fl2va", "dub": True, "fields": [
+    {"key": "dub_video", "type": "file", "kind": "video"},
+    {"key": "dub_lock", "type": "file", "kind": "audio", "optional": True},
+    {"key": "dub_lock_range", "type": "text", "default": ""},
+    {"key": "dub_wav", "type": "check", "default": False},
+]}
+PRESETS["dub"] = [dict(p) for p in PRESETS["ref"]]
+# Ideogram 4.6 dev (tela 0.5.21): 9.3B CFG-free DiT, 12 Euler steps, Qwen3-VL-8B text, Flux.2 VAE, --snapback
+IDEO_TASKS = ["t2i", "edit", "outfit", "sheet", "relight", "fusion"]
+MODES["ideo"] = {"ckpt_hint": r"ideogram", "ckpt_only": r"ideogram", "image": True, "ideogram": True, "fields": [
+    {"key": "task", "type": "combo", "options": IDEO_TASKS, "default": "t2i"},
+    {"key": "pics", "type": "files", "kind": "image", "optional": True},
+    {"key": "ratio", "type": "combo", "options": ["auto", "1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "2:1", "3:1"],
+     "default": "auto"},
+    {"key": "ideo_mp", "type": "combo", "options": ["1", "1.5", "2", "4"], "default": "1"},
+    {"key": "snapback", "type": "combo", "options": ["auto", "on", "off"], "default": "auto"},
+    {"key": "steps", "type": "int", "default": 12, "min": 1, "max": 50},
+    {"key": "count", "type": "int", "default": 1, "min": 1, "max": 20},
+    {"key": "ideo_lang", "type": "combo", "options": ["en", "en+zh", "zh"], "default": "en"},
+]}
+PRESETS["ideo"] = [{"id": "ideo12"}]
+
+
+def ideo_size(ratio: str, mp: float) -> str:
+    """Multiples of 32, each side 256..4096, ≤ 16.7 MP, ≤ 6:1."""
+    r = max(1 / 6, min(6.0, ratio_value(ratio)))
+    area = mp * 1024 * 1024                       # 1 = 1K (1024×1024), 4 = 2K (2048×2048)
+    w = max(256, min(4096, round((area * r) ** 0.5 / 32) * 32))
+    h = max(256, min(4096, round((area / r) ** 0.5 / 32) * 32))
+    return f"{w}x{h}"
+
+
+def ideo_assets(s: "Settings") -> dict[str, str]:
+    """Flux.2 VAE and Qwen3-VL-8B text encoder that tela auto-discovers for Ideogram 4.6."""
+    m = models_dir(s)
+    find = lambda sub, pat: next((str(p) for p in sorted((m / sub).glob(pat))), "") if (m / sub).is_dir() else ""  # noqa: E731
+    return {"vae": find("vae", "flux2-vae*.safetensors") or find("vae", "flux2*vae*.safetensors"),
+            "te": find("text_encoders", "qwen3vl_8b*.safetensors")}
+
+
+UNPRUNED = re.compile(r"minimax_h3_(fl2va|ref2va)_(bf16|int8_convrot)", re.I)
+
+
+def is_unpruned(ck: str) -> bool:
+    """Comfy-Org unpruned H3 checkpoints (tela ≥ 0.5.21 loads them; ControlNet / AdaLN LoRAs need pruned)."""
+    n = Path(ck).name
+    return bool(UNPRUNED.search(n)) and "pruned" not in n.lower()
+
+
 # Fields every mode has (rendered by the UI around the mode fields)
 COMMON_FIELDS = [
     {"key": "checkpoint", "type": "combo"},
@@ -720,6 +788,40 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         req["options"] = opts
 
     prep = None
+    if spec.get("ideogram"):
+        task = str(v.get("task") or "t2i")
+        pics = list(v.get("pics") or [])
+        if task != "t2i" and not pics:
+            raise JobError("err_ideo_refs")
+        if task in ("outfit",) and len(pics) < 2:
+            raise JobError("err_ideo_outfit")
+        if len(pics) > 3:
+            raise JobError("err_ideo_max")
+        ia = ideo_assets(s)
+        if not ia["vae"]:
+            raise JobError("err_ideo_vae")
+        if not ia["te"]:
+            raise JobError("err_ideo_te")
+        ratio, mp = str(v.get("ratio") or "auto"), float(v.get("ideo_mp") or 1)
+        snap = str(v.get("snapback") or "auto")
+        local = task in ("edit", "outfit", "sheet")
+        if snap == "auto":
+            snap = "on" if local else "off"
+        req = {"prompt": req["prompt"], "seed": seed, "steps": int(v.get("steps") or 12),
+               "quant": ["dit=int8", "text=int8"]}
+        if ratio != "auto":
+            req["size"] = ideo_size(ratio, mp)
+        elif not pics:
+            req["size"] = ideo_size("2:1" if task == "sheet" else "1:1", mp)
+        # auto with references: no --size → tela sizes from ref[0] (needed for pixel-exact --snapback)
+        if pics:
+            req["refs"] = [A(p) for p in pics]
+            req["snapback"] = snap
+        req["out"] = str(out_path)
+        profile = {"no_lora": True, "no_spark": True, "checkpoint": A(ck), "loras": loras, "spark": "",
+                   "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": "",
+                   "extra": [], "models": A(str(models_dir(s)))}
+        return {"profile": profile, "req": req, "prep": None, "chain_upscale": ""}
     if spec.get("remake"):
         # Mirrors Tela-H3-Studio v0.4.8: the guide is re-encoded first (center crop to the output size, 24 fps),
         # then: render --quant dit=… --quant vae-video-dec=int8 --remake on [--pins … --keyframe-until …]
@@ -805,6 +907,18 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         req["pix_fmt"] = "yuv420p"
         q = "nvfp4" if "nvfp4" in Path(ck).name.lower() else ("w4a8" if "int4" in Path(ck).name.lower() else "int8")
         req["quant"] = [f"dit={q}", "vae-video-dec=int8"]
+    elif spec.get("dub"):
+        video = v.get("dub_video") or ""
+        if not video or not Path(video).is_file():
+            raise JobError("err_dub_video")
+        req["dub"] = A(video)
+        audio = "generate"
+        if v.get("dub_lock"):
+            rng = str(v.get("dub_lock_range") or "").strip()
+            if not re.fullmatch(r"\d+(\.\d+)?(s|ms)-\d+(\.\d+)?(s|ms)", rng):
+                raise JobError("err_dub_range")         # a full lock would just copy the audio: tela rejects it
+            audio = A(v["dub_lock"]) + ":" + rng
+        req["audio"] = audio
     elif spec.get("image"):
         req.update(size=image_size(v["ratio"], float(v["mp"])), frames=1, audio="none")
         if v.get("pics"):
@@ -815,8 +929,8 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         ratio = v.get("ratio") or "16:9"
         if ratio != "auto":
             req["size"] = video_size(ratio, int(v.get("side") or 736))
-        elif mode == "ref":
-            req["size"] = "0.92mp"
+        elif mode == "ref" and not v.get("extend"):
+            req["size"] = "0.92mp"                  # with --extend and no size tela inherits the clip geometry
         audio = v.get("audio") or "generate"
         if mode == "fl":
             if not (v.get("first") or v.get("last")):
@@ -858,7 +972,22 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
                 raise JobError("err_cn_quant")
             st = [float(v.get(k) if v.get(k) not in ("", None) else d) for k, d in
                   (("cn_strength", 1.0), ("cn_start", 0.0), ("cn_end", 1.0))]
+            if is_unpruned(ck):
+                raise JobError("err_cn_unpruned")
             req["controlnet"] = A(v["controlnet"]) + ":" + ":".join(f"{x:g}" for x in st)
+        if v.get("extend"):
+            if not Path(v["extend"]).is_file():
+                raise JobError("err_ext_file")
+            ext = A(v["extend"])
+            if int(v.get("extend_frames") or 0) > 0:
+                ext += f":{int(v['extend_frames'])}"
+            if int(v.get("extend_at") or 0):
+                ext += f":at={int(v['extend_at'])}"
+            if v.get("extend_noaudio"):
+                ext += ":no-audio"
+            if v.get("extend_soft"):
+                ext += ":soft"
+            req["extend"] = ext
             req["control"] = A(v["control"])
     if v.get("prompt_neg") and float(req.get("cfg", 1)) > 1:
         req["prompt_neg"] = v["prompt_neg"]
@@ -876,10 +1005,24 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
         req["dials"] = [A(d) + f":{ds:g}" + (":hold" if v.get("dial_hold") and i == 0 else "")
                         if (abs(ds - 1) > 1e-9 or (v.get("dial_hold") and i == 0)) else A(d)
                         for i, d in enumerate(v["dials"])]
+    g, slg = str(v.get("guidance") or "off"), str(v.get("slg") or "").strip()
+    if g != "off" or (slg and slg.lower() not in ("off", "none")):
+        if float(req.get("cfg", 1)) <= 1:
+            raise JobError("err_guid_cfg")
+        if "window_frames" in req:
+            raise JobError("err_guid_window")
+        if g != "off":
+            req["guidance"] = g
+        if slg and slg.lower() not in ("off", "none"):
+            if req.get("controlnet"):
+                raise JobError("err_slg_cn")
+            req["slg"] = slg
     lu = str(v.get("latent_up") or "off")
     if lu != "off" and not spec.get("remake"):
         if "window_frames" in req:
             raise JobError("err_lu_window")
+        if req.get("extend") and not req["extend"].endswith(":soft"):
+            raise JobError("err_ext_lu")              # locked mask-bridge --extend: SelfLift only with :soft
         f = find_latent_upscaler(lu, s)
         if not f:
             raise JobError("err_lu_missing_" + ("lms" if lu == "lms" else "3d"))
@@ -942,7 +1085,8 @@ def _profile_flags(pr: dict[str, Any]) -> list[str]:
         f += ["--lora", f"{file}:{st:g}" + (f":{m}" if m else "")]
     if pr["text_encoder"]:
         f += ["--text-encoder", pr["text_encoder"]]
-    f += ["--spark", pr["spark"]]
+    if not pr.get("no_spark"):
+        f += ["--spark", pr["spark"]]
     if pr["vram_budget"] != "auto":
         f += ["--vram-budget", pr["vram_budget"]]
     return f + list(pr["extra"])
@@ -981,6 +1125,12 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
             cmd += ["--" + k.replace("_", "-"), r[k]]
     if r.get("prompt_neg"):
         cmd += ["--prompt-neg", r["prompt_neg"]]
+    for k in ("dub", "extend", "guidance", "slg", "snapback"):
+        if r.get(k):
+            cmd += ["--" + k, r[k]]
+    md = str(s.get("metadata") or "embed")
+    if md in ("sidecar", "none"):
+        cmd += ["--metadata", md]
     return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
 
 
@@ -1422,7 +1572,7 @@ class Queue:
         ids = []
         for i in range(count):
             seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF if base_seed < 0 else base_seed + i
-            ext = ".png" if MODES[mode].get("image") else ".mp4"
+            ext = ".png" if MODES[mode].get("image") else (".wav" if mode == "dub" and values.get("dub_wav") else ".mp4")
             day = output_dir(self.s) / time.strftime("%Y%m%d")
             day.mkdir(parents=True, exist_ok=True)
             out = day / f"{mode}_{time.strftime('%H%M%S')}_{seed}{ext}"
@@ -1768,8 +1918,10 @@ class Queue:
             # Viggle remake is a `tela render` feature (as in Tela-H3-Studio): never send it to tela serve
             # remake, standalone upscale and chained --upscaler run as one-shot `tela render`
             job["engine"] = ("render" if MODES[job["mode"]].get("remake") or MODES[job["mode"]].get("upscale")
+                             or MODES[job["mode"]].get("ideogram")
                              or any(job["plan"]["req"].get(k) for k in ("upscaler", "controlnet", "dials",
-                                                                         "window_frames", "latent_upscaler"))
+                                                                         "window_frames", "latent_upscaler", "dub",
+                                                                         "extend", "guidance", "slg"))
                              else self.engine())
             if job["engine"] == "render" and self.serve.alive():
                 self.on_event("log", {"id": job["id"], "line": "— remake runs with tela render; unloading tela serve —"})

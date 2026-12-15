@@ -659,6 +659,59 @@ def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = Non
     return text
 
 
+_IDEO_BASE = (
+    "You write prompts for Ideogram 4.6 dev, a CFG-free text-to-image and image-editing model.\n"
+    "Rules:\n"
+    "{LANG}"
+    "- Never write <Picture 1> tags or section templates. Refer to inputs by position: \"the first image\", "
+    "\"the second image\", \"the third image\".\n"
+    "- Any text that must appear in the image goes in double quotes, with placement, typeface weight and material "
+    "(e.g. a clean black grotesque headline reading \"MILANO DESIGN WEEK\" across the top).\n"
+    "- Describe only what should be in the final image: no negative phrasing like 'no blur' or 'avoid'.\n"
+    "- Be concrete: subject, wardrobe, materials, lighting, lens / medium, composition. 60-140 words.\n"
+)
+_IDEO_TASK = {
+    "t2i": "Task: text-to-image. Write a vivid single-image description: subject, setting, composition, lighting, "
+           "medium or lens, textures; put any visible copy in double quotes with its placement.",
+    "edit": "Task: a LOCAL edit of the first image (background is locked pixel-exact afterwards). Start with a direct "
+            "instruction (Replace / Change / Add / Remove ...), describe the new element precisely, then end with a "
+            "sentence naming everything that stays completely unchanged (face, hair, pose, outfit, props, background).",
+    "outfit": "Task: outfit transfer. The first image is the subject, the second image is the outfit. Say: Replace "
+              "[current garment] on [subject] in the first image with [each garment named explicitly: top, bottom, "
+              "footwear, accessories] from the second image. End with what stays completely unchanged (exact face, "
+              "skin, hairstyle, jewelry, pose, props, background).",
+    "sheet": "Task: update a multi-panel character turnaround sheet (first image) with the outfit from the second image. "
+             "Name every garment, then describe each panel in order with strict views (Left panel: strict full-body "
+             "front view facing forward. Center panel: strict full-body back view seen directly from behind, showing "
+             "the back of each garment. Right panel: close-up front portrait ...). End: keep the sheet layout, "
+             "backdrop and lighting identical to the first image.",
+    "relight": "Task: global relight / scene change of the first image. Start with: Keep the exact same [subject, "
+               "outfit, pose and framing] ..., but transform [scene] into [new setting, time, weather]; describe how "
+               "the new light falls on the subject (rim light, reflections, color cast).",
+    "fusion": "Task: multi-reference fusion. Say what is taken from each image (the person from the first image, the "
+              "garment from the second image, the location from the third image) and write it as one natural "
+              "photograph description with consistent lighting, perspective and lens.",
+}
+
+
+def ideogram_system_prompt(values: dict[str, Any]) -> str:
+    task = str(values.get("task") or "t2i")
+    n = len([p for p in (values.get("pics") or []) if p])
+    lang = str(values.get("ideo_lang") or "en")
+    rule = {
+        "en": "- Output ONE prompt in natural, fluent English sentences only. No headings, lists, tags, JSON, markdown, "
+              "or explanations. Translate any Chinese notes into English, including text that will appear in the image.\n",
+        "en+zh": "- Output ONE prompt in natural, fluent English sentences only. No headings, lists, tags, JSON, markdown, "
+                 "or explanations. Translate the notes into English, BUT keep every piece of text that must appear in "
+                 "the image in Chinese (Traditional or Simplified exactly as the user wrote it) inside double quotes, "
+                 "e.g. a bold brush-calligraphy headline reading \"青雲門\" across the top.\n",
+        "zh": "- 只輸出一段提示詞，用自然流暢的中文句子（沿用使用者的繁體或簡體），不要標題、清單、標籤、JSON、markdown 或解釋。"
+              "要出現在畫面上的文字一律放在雙引號內並註明位置、字體（如書法、黑體、宋體）與材質。"
+              "參考圖稱為「第一張圖」「第二張圖」「第三張圖」。下列規則中的英文句型請改寫成對應的中文。\n",
+    }.get(lang, "")
+    return _IDEO_BASE.replace("{LANG}", rule) + _IDEO_TASK.get(task, _IDEO_TASK["t2i"]) + (f"\nThere are {n} input image(s), shown in order." if n else "")
+
+
 def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     """mode = img / t2v / fl / ref (the H3 Panel tabs). Returns the enhanced prompt text."""
     brief = str(values.get("prompt") or "").strip()
@@ -666,6 +719,13 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
         raise T8Error("err_prompt")
     if s.get("t8_source") != "local":
         lod_ensure(str(s.get("t8_api_base") or ""))      # T8 node / direct API may point at llama_on_demand
+    if mode == "ideo":
+        pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:3]
+        user = f"Notes: {brief}\nWrite the prompt."
+        with _LOCK:
+            if s.get("t8_source") == "local":
+                return _local_chat(ideogram_system_prompt(values), user, s, pics)
+            return _chat_direct(ideogram_system_prompt(values), user, s, pics)
     if mode == "remake" and values.get("variant", "swap") == "swap":
         return _swap_prompt(values, brief, s)
     if mode == "remake":

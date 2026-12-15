@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-14
+# H3 Panel 2026-12-15
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -324,6 +324,20 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261215
+- 新分頁「Ideogram 4.6」（tela 0.5.21 的 Ideogram 4.6 dev）：文生圖、局部修改、2 圖換裝、角色三視圖換裝、換光線 / 場景、2–3 圖融合
+  - 12 步 Euler、無 CFG；`--snapback` 自動判斷（局部修改開、換光線 / 融合關）；auto 比例時沿用第 1 張參考圖尺寸
+  - 需要 `models/vae/flux2-vae.safetensors`、`models/text_encoders/qwen3vl_8b_int8_convrot.safetensors`（[ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy)）
+  - 專屬提示詞風格：「提示詞增強」依用途改用 Ideogram 寫法（自然英文句子、the first / second image、要出現的文字放引號、結尾寫明不變的部分）
+  - 提示詞語言可切換：純英文／英文描述＋畫面中文字／全中文（Ideogram 4.6 支援中文排版）
+  - H3 分頁不再列出 Ideogram 檢查點，Ideogram 分頁只列 Ideogram
+- 配合 tela v0.5.21：
+  - 新分頁「配音（Dub）」：`--dub`，影片畫面原封不動（`-c:v copy`），依提示詞生成同步的新聲音；可指定一段對白音檔保留（`--audio voice.wav:0.4s-2.8s`），也可只輸出 .wav
+  - 文生影片、首尾幀、多參考新增「續接影片」：`--extend 片段[:幀數][:at=位置][:no-audio][:soft]`，硬鎖舊片的畫面與聲音再往下生成；比例 auto 時沿用舊片尺寸；硬鎖不能搭 SelfLift（要勾軟條件）
+  - 組合引導 `--guidance`（zero-star / apg / tcfg / norm）與跳層引導 `--slg`：只在 CFG > 1 的「標準 32 步」有效，不能和分窗一起用，`--slg` 不能搭 ControlNet
+  - 設定新增「輸出中繼資料」：`--metadata embed | sidecar | none`
+  - 支援 Comfy-Org 未剪枝 H3 檢查點（`minimax_h3_{fl2va,ref2va}_{bf16,int8_convrot}`）；這類檢查點選 ControlNet 時會提示改用 pruned 版
 
 ### 20261214
 - Viggle 換人 / 編輯不再少幀：裁切後的引導影片尾端複製最後一幀補到 tela 的 17k+5，生成後把輸出裁回原本幀數（長度、對白、聲音與原片一致；做法參考 Tela-H3-Studio v0.4.14）
