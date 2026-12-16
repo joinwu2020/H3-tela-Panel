@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261216"
+PANEL_VERSION = "20261216-2"
 import hashlib
 import json
 import os
@@ -97,7 +97,12 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "input_dir": "",           # default folder for file pickers (files are used in place, never copied)
     "metadata": "embed",
     "t8_engine": "auto",       # prompt enhance: auto = official H3 guide for windowed clips, T8 node otherwise       # tela 0.5.21 --metadata embed|sidecar|none
-    "preview": "on",           # tela render --preview on → separate live preview window
+    "preview": "on",           # tela render --preview <auto|on|vae|linear|off>[:fps=N] → separate live preview window
+    "preview_fps": "",         # tela 0.5.22 TAEH3 preview frame rate ("" = tela default, 6 / 12 / full)
+    "vae_dec": "int8",         # --quant vae-video-dec=int8|fp16|int4|int8:bf16 (fp16 needs minimax_h3_video_vae_fp16)
+    "text_quant": "auto",      # --quant text=auto|int8|w4a8|w4a16|nvfp4a8|bf16
+    "refiner_residency": "auto",  # --refiner-residency auto|host
+    "spark_reblock": "auto",   # --spark-reblock-reuse: auto = off for ≤ 4-step windowed runs (tela docs), else tela default
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
     "t8_source": "api",        # api | local
     "t8_api_base": "",
@@ -159,7 +164,7 @@ class I18n:
 # ---------------------------------------------------------------- H3 constants (from H3-tela Studio)
 
 FPS = 24
-VALID_FRAMES = [17 * (k + 1) + 5 for k in range(85)]          # 22 … 1450 (H3 needs 17k+5; > 651 needs windows)
+VALID_FRAMES = [17 * (k + 1) + 5 for k in range(847)]         # 22 … 14404 (≈ 600 s; H3 needs 17k+5; > 651 needs windows)
 K8 = "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0"
 K6 = "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0"
 K25 = ("1.0,0.986,0.972,0.957,0.940,0.923,0.905,0.885,0.864,0.842,0.818,0.792,0.765,0.735,0.702,0.667,"
@@ -468,7 +473,7 @@ MODES: dict[str, dict[str, Any]] = {
     "t2v": {"ckpt_hint": r"fl2va", "fields": [
         {"key": "ratio", "type": "combo", "options": VIDEO_RATIOS, "default": "16:9"},
         {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
-        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 60},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 600},
         {"key": "audio", "type": "combo", "options": ["generate", "none"], "default": "generate"},
         {"key": "window", "type": "combo", "options": WINDOWS, "default": "off"},
     ]},
@@ -477,7 +482,7 @@ MODES: dict[str, dict[str, Any]] = {
         {"key": "last", "type": "file", "kind": "image", "optional": True},
         {"key": "ratio", "type": "combo", "options": ["auto", *VIDEO_RATIOS], "default": "auto"},
         {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
-        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 60},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 600},
         {"key": "audio", "type": "combo", "options": ["generate", "none"], "default": "generate"},
     ]},
     "ref": {"ckpt_hint": r"ref2va|singularity", "fields": [
@@ -486,7 +491,7 @@ MODES: dict[str, dict[str, Any]] = {
         {"key": "audio_file", "type": "file", "kind": "audio", "optional": True},
         {"key": "ratio", "type": "combo", "options": ["auto", *VIDEO_RATIOS], "default": "auto"},
         {"key": "side", "type": "combo", "options": SIDES, "default": "736"},
-        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 60},
+        {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 600},
         {"key": "audio", "type": "combo", "options": ["forced", "generate", "none"], "default": "forced"},
         {"key": "window", "type": "combo", "options": WINDOWS, "default": "off"},
     ]},
@@ -793,7 +798,45 @@ class JobError(ValueError):
     pass
 
 
-def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: int) -> dict[str, Any]:
+def h3_global_flags(s: "Settings") -> list[str]:
+    """tela 0.5.22 engine options from Settings, shared by render and serve (H3 only)."""
+    f: list[str] = []
+    vd = str(s.get("vae_dec") or "int8")
+    if vd != "int8":
+        f += ["--quant", f"vae-video-dec={vd}"]
+    tq = str(s.get("text_quant") or "auto")
+    if tq != "auto":
+        f += ["--quant", f"text={tq}"]
+    if str(s.get("refiner_residency") or "auto") == "host":
+        f += ["--refiner-residency", "host"]
+    sr = str(s.get("spark_reblock") or "auto")
+    if sr in ("on", "off"):
+        f += ["--spark-reblock-reuse", sr]
+    return f
+
+
+def build_plan(*a, **k) -> dict[str, Any]:
+    plan = _build_plan(*a, **k)
+    pr, req = plan["profile"], plan["req"]
+    s = a[2] if len(a) > 2 else k["s"]
+    if pr.get("no_spark"):                      # Ideogram: none of the H3 engine options
+        return plan
+    g = h3_global_flags(s)
+    if str(s.get("vae_dec") or "int8") != "int8":
+        req["quant"] = [q for q in req.get("quant", []) if not q.startswith("vae-video-dec=")]
+    if str(s.get("spark_reblock") or "auto") == "auto" and "window_frames" in req:
+        steps = int(req.get("steps") or 0)
+        kn = str(req.get("knots") or "") or next((o.split("=", 1)[1] for o in req.get("options", [])
+                                                if o.startswith("knots=")), "")
+        if kn:
+            steps = len(kn.split(",")) - 1
+        if 0 < steps <= 4:                      # tela docs: 4-step + windows → reuse on can drop the subject
+            g += ["--spark-reblock-reuse", "off"]
+    pr["globals"] = g
+    return plan
+
+
+def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: int) -> dict[str, Any]:
     """Validate a form and turn it into {profile, req}.
 
     profile = what tela loads at start (checkpoint, LoRAs) -> changing it restarts `tela serve`.
@@ -1005,6 +1048,8 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
             # official tela long-video recipes: overlap 22; warmup:4:5 (0-history samplers) or average for guided swaps
             req.update(window_frames=int(win), window_overlap=22, cfg=1.0,
                        window_blend="average" if guided else "warmup:4:5")
+        if frames > 651 and "window_frames" not in req and not spec.get("dub"):
+            raise JobError("err_need_window")          # one pass above ~27 s does not fit; tela long video = windows
         if v.get("control") or v.get("controlnet"):
             if not (v.get("control") and v.get("controlnet")):
                 raise JobError("err_cn_pair")
@@ -1101,6 +1146,17 @@ def build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: 
     return {"profile": profile, "req": req, "prep": prep, "chain_upscale": chain}
 
 
+LORA_FAMILIES = (("pi_h3", r"pi[_-]?h3|dwd"), ("anyflow2", r"anyflow"), ("lightx2v", r"lightx2v|fl2v_turbo|ref2v_turbo|turbo_8step"),
+                 ("pika", r"pika"))
+FAMILY_PRESET = {"anyflow2": "anyflow2", "lightx2v": "lightx2v8", "pika": "pika6", "pi_h3": "pih3"}
+
+
+def lora_family(name: str) -> str:
+    """Distillation family of a LoRA / adapter file name (Studio's inferLoraFamily); '' = ordinary style LoRA."""
+    n = Path(str(name)).name.lower()
+    return next((fam for fam, pat in LORA_FAMILIES if re.search(pat, n)), "")
+
+
 def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> list[list]:
     """Preset LoRAs first, then the user's list. Same file twice → the user's row wins (strength/mode).
     Pre-quantized INT4/NVFP4 checkpoints only accept branch mode, so fold is turned into branch there."""
@@ -1123,6 +1179,9 @@ def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> lis
             raise JobError("err_lora_strength")
         stack = [x for x in stack if Path(x[0]).name.lower() != Path(file).name.lower()]
         stack.append([file, round(st, 3), mode or "auto"])
+    fams = {lora_family(f) for f, _, _ in stack} - {""}
+    if len(fams) > 1:                           # two acceleration LoRAs fight over the sampling schedule
+        raise JobError("err_two_distill:" + " + ".join(sorted(fams)))
     out = []
     for file, st, mode in stack:
         if mode == "auto":
@@ -1134,7 +1193,7 @@ def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> lis
 
 
 def _profile_flags(pr: dict[str, Any]) -> list[str]:
-    f = ["--models", pr["models"], "--checkpoint", pr["checkpoint"]]
+    f = ["--models", pr["models"], "--checkpoint", pr["checkpoint"], *pr.get("globals", [])]
     if not pr.get("no_lora"):
         f += ["--lora", "none"]                                   # none = clear tela's presets
     for file, st, m in pr["loras"] or []:
@@ -1847,10 +1906,13 @@ class Queue:
                 cmd[i] = "@" + ascii_path(str(f), self.s)
         exe = Path(cmd[0])
         env = tela_env()
-        preview = self.s.get("preview", "on") in (True, "on") and len(cmd) > 1 and cmd[1] == "render"
+        pmode = str(self.s.get("preview", "on"))
+        pmode = "on" if pmode in ("True", "true") else pmode
+        preview = pmode not in ("off", "False", "false", "") and len(cmd) > 1 and cmd[1] == "render"
         if preview:
             if "--preview" not in cmd:
-                cmd[2:2] = ["--preview", "on"]
+                fps = str(self.s.get("preview_fps") or "").strip()
+                cmd[2:2] = ["--preview", pmode + (f":fps={fps}" if fps and pmode != "linear" else "")]
             env.pop("NO_COLOR", None)
             env.update(TELA_PREVIEW_PROTO="ansi", TERM="xterm-256color")
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}", "rows": [],

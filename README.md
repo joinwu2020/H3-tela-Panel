@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-16
+# H3 Panel 2026-12-16-2
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -325,6 +325,18 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 
 ## 版本紀錄
 
+### 20261216-2
+- 配合 tela v0.5.22（設定頁新增，參考 Tela-H3-Studio 0.5.x 的對應選項）：
+  - 即時預覽 `--preview on|auto|vae|linear|off` 與預覽幀率 `:fps=`（tela 0.5.22 TAEH3 動態預覽，缺檔自動下載 9.9 MB）
+  - 影片 VAE 解碼精度 `--quant vae-video-dec=int8|fp16|int8:bf16|int4`（fp16 需 `minimax_h3_video_vae_fp16.safetensors`）
+  - 文字編碼器精度 `--quant text=auto|int8|w4a8|w4a16|nvfp4a8|bf16`
+  - `--refiner-residency host`（text refiner 放系統記憶體省顯存）
+  - `--spark-reblock-reuse`：auto 時，4 步以下（AnyFlow2、pi-H3 等）又開分窗會自動加 `off`——tela 官方實測 `on` 會讓後面幾窗主體消失
+
+### 20261216-1
+- 修正長片秒數上限：原本幀數表只到 1450 幀（60 秒），超過會被截斷（96 秒變 60 秒）；現在最長約 600 秒，秒數欄上限 60 → 600
+- 超過約 27 秒（651 幀）沒開長片分窗時直接提示，不再送出必然失敗的單次長片
+
 ### 20261216
 - 參考 Tela-H3-Studio v0.5.1 的「推理流派」，文生影片、首尾幀、多參考的採樣預設新增 6 種（獨立實作，參數相同）：
   - LightX2V 8步（首推，FL2VA 主力）：Euler 8 步、Shift 6/3、Turbo LoRA
@@ -333,7 +345,6 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
   - CZX 15步：不掛 LoRA，15 步漸進 Sigma 曲線＋Spark 保護（tau 1.3、warmup 0.2、min-rows 12288）
   - 原生 25步：不掛 LoRA，Euler 25 步＋TeaCache（不能搭 ControlNet）
   - pi-H3 4步：pi-H3 DWD 轉接器＋piflow 4 步，免 VAE 解碼；只限 INT8 檢查點、單次直出、不能掛其他 LoRA
-- 6 種流派各自配對檢查點：選了流派會自動切換（LightX2V / AnyFlow2 / CZX / 原生 25 → 文生影片、首尾幀用 FL2VA、多參考用 Ref2VA；Pika → Singularity Ref2VA；pi-H3 → FL2VA INT8）
 - 長片提示詞增強（預設 auto）：照 T8 Prompt Studio 的做法，透過 T8 節點逐窗各寫一段（帶入前面各窗摘要與上一窗結尾狀態、subject_definitions 每段沿用第 1 段），再用 `||` 接起來，段數＝實際分窗數；設定「影片提示詞增強方式」另可選 official（MiniMax-H3 官方寫法 base-en / ref-en 一次寫完並驗證）或 t8（一次寫完不分段）
 - 提示詞增強：預設關閉思考模式（`enable_thinking: false`，額外參數 JSON 可覆寫）；請求逾時 180→900 秒；內建 llama-server 的 context 16384→32768；回傳空白時顯示 finish_reason 與 token 用量
 - 預設改為 LightX2V 8步；原本的 Turbo 8步、標準 32步、tela 預設保留

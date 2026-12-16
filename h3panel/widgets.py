@@ -239,9 +239,10 @@ class LoraList(ttk.Frame):
 
     MODES = ["auto", "fold", "branch", "ref"]
 
-    def __init__(self, master, t) -> None:
+    def __init__(self, master, t, on_pick=None) -> None:
         super().__init__(master)
         self.t = t
+        self.on_pick = on_pick
         self.rows: list[dict] = []
         self.files: list[str] = []
         self.body = ttk.Frame(self)
@@ -263,6 +264,7 @@ class LoraList(ttk.Frame):
                "mode": tk.StringVar(value=mode if mode in self.MODES else "auto")}
         row["box"] = ttk.Combobox(f, textvariable=row["file"], values=self.files, state="readonly")
         row["box"].pack(side="left", fill="x", expand=True)
+        row["box"].bind("<<ComboboxSelected>>", lambda e: self.on_pick and self.on_pick(row))
         ttk.Label(f, text=self.t("f_lora_strength")).pack(side="left", padx=(6, 2))
         ttk.Spinbox(f, textvariable=row["st"], from_=-1000, to=1000, increment=0.05, width=7).pack(side="left")
         ttk.Combobox(f, textvariable=row["mode"], values=self.MODES, state="readonly", width=7).pack(side="left", padx=4)
@@ -387,11 +389,12 @@ class ModeForm(ttk.Frame):
         self.preset_box = ttk.Combobox(self, state="readonly", values=[self.t("preset_" + i) for i in ids], width=24)
         self.preset_box.grid(row=r, column=1, sticky="w", pady=3)
         self.preset_box.bind("<<ComboboxSelected>>", lambda e: (self.preset.set(ids[self.preset_box.current()]),
+                                                                self._sync_preset_loras(),
                                                                 self._match_preset_ckpt()))
         self._preset_ids = ids
         r += 1
         self._label(r, "lora")
-        self.loras = LoraList(self, self.t)
+        self.loras = LoraList(self, self.t, on_pick=self._lora_follow)
         self.loras.grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
         r += 1
         # materials stay visible; every other option sits in a fold-away box so the file lists and the prompt
@@ -504,11 +507,42 @@ class ModeForm(ttk.Frame):
         elif cks and not self.ckpt.get():
             self.ckpt_box.current(0)
 
+    def _lora_follow(self, row) -> None:
+        """Picking an acceleration LoRA switches to its sampling school (Studio alignSamplingForLora):
+        AnyFlow2 → Euler 4 / shift 12/3, LightX2V → Euler 8 / 6/3, Pika → LCM 6, pi-H3 DWD → piflow 4."""
+        fam = core.lora_family(row["file"].get())
+        pid = core.FAMILY_PRESET.get(fam)
+        ids = [p["id"] for p in core.PRESETS.get(self.mode, [])]
+        if not pid or pid not in ids:
+            return
+        if fam == "pi_h3":                     # the DWD adapter is passed by the preset, not as a LoRA
+            self.loras._remove(row)
+        if self.preset.get() != pid:
+            self.preset.set(pid)
+            self.preset_box.current(ids.index(pid))
+            self._sync_preset_loras(keep=row)
+            self._match_preset_ckpt()
+        self.app.status(self.t("lora_follow", name=self.t("preset_" + pid)))
+
+    def _sync_preset_loras(self, keep=None) -> None:
+        """The sampling preset owns the acceleration LoRA + steps + sampler: drop acceleration LoRAs of any other
+        family from the user's list (style LoRAs stay). The checkpoint stays the user's choice."""
+        pr = next((p for p in core.PRESETS.get(self.mode, []) if p["id"] == self.preset.get()), {})
+        own = {k for k, v in core.FAMILY_PRESET.items() if v == pr.get("id")}
+        dropped = []
+        for r in list(self.loras.rows):
+            fam = core.lora_family(r["file"].get())
+            if r is not keep and ((fam and fam not in own) or pr.get("dwd")):     # pi-H3 DWD: no LoRA at all
+                dropped.append(Path(r["file"].get()).name)
+                self.loras._remove(r)
+        if dropped:
+            self.app.status(self.t("lora_dropped", name=", ".join(dropped)))
+
     def _match_preset_ckpt(self) -> None:
         """Each sampling school has its paired checkpoint (pi-H3 → FL2VA INT8, Pika → Ref2VA …): switch to it."""
         import re
         pr = next((p for p in core.PRESETS[self.mode] if p["id"] == self.preset.get()), {})
-        pat = pr.get("ckpt")
+        pat = pr.get("ckpt") if pr.get("dwd") else None   # only pi-H3 DWD hard-requires a checkpoint (FL2VA INT8)
         if not pat or re.search(pat, Path(self.ckpt_path()).name, re.I):
             return
         for i, p in enumerate(getattr(self, "_ck_paths", [])):
@@ -649,6 +683,8 @@ class ModeForm(ttk.Frame):
         msg = str(e)
         if msg.startswith("err_preset_lora:"):
             msg = self.t("err_preset_lora", name=msg.split(":", 1)[1])
+        elif msg.startswith("err_two_distill:"):
+            msg = self.t("err_two_distill", name=msg.split(":", 1)[1])
         elif msg.startswith("err_pins_count:"):
             _, n, m = msg.split(":")
             msg = self.t("err_pins_count", n=n, m=m)
