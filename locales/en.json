@@ -436,5 +436,7 @@
   "s_spark_reblock_hint": "auto = off for ≤ 4-step windowed runs (tela docs: on can drop the subject in later windows), otherwise tela default",
   "lora_follow": "Sampling preset switched for this acceleration LoRA: {name}",
   "err_two_distill": "Two acceleration LoRAs ({name}) fight over the sampling schedule; keep one (the sampling preset already includes its LoRA)",
-  "lora_dropped": "Removed acceleration LoRAs that don't match the sampling preset: {name}"
+  "lora_dropped": "Removed acceleration LoRAs that don't match the sampling preset: {name}",
+  "s_spectral": "Spectral Tracing",
+  "s_spectral_hint": "on = tela 0.5.23 --spectral: early steps at low resolution, ~1.2–1.3x faster; skipped automatically with windows, Remake, Dub, Extend, ControlNet, SelfLift, guidance and other incompatible options"
 }

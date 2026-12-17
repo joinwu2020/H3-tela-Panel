@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261216-2"
+PANEL_VERSION = "20261217"
 import hashlib
 import json
 import os
@@ -102,7 +102,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "vae_dec": "int8",         # --quant vae-video-dec=int8|fp16|int4|int8:bf16 (fp16 needs minimax_h3_video_vae_fp16)
     "text_quant": "auto",      # --quant text=auto|int8|w4a8|w4a16|nvfp4a8|bf16
     "refiner_residency": "auto",  # --refiner-residency auto|host
-    "spark_reblock": "auto",   # --spark-reblock-reuse: auto = off for ≤ 4-step windowed runs (tela docs), else tela default
+    "spark_reblock": "auto",
+    "spectral": "off",         # tela 0.5.23 Spectral Tracing (--spectral on): ~1.2-1.3x faster, auto-skipped when incompatible   # --spark-reblock-reuse: auto = off for ≤ 4-step windowed runs (tela docs), else tela default
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
     "t8_source": "api",        # api | local
     "t8_api_base": "",
@@ -832,8 +833,26 @@ def build_plan(*a, **k) -> dict[str, Any]:
             steps = len(kn.split(",")) - 1
         if 0 < steps <= 4:                      # tela docs: 4-step + windows → reuse on can drop the subject
             g += ["--spark-reblock-reuse", "off"]
+    if str(s.get("spectral") or "off") == "on" and _spectral_ok(plan, k.get("mode") or a[0]):
+        g += ["--spectral", "on"]
+        pr["force_render"] = True               # per-request flag; tela serve reads it from JSON only
     pr["globals"] = g
     return plan
+
+
+SPECTRAL_SAMPLERS = {"lcm", "euler", "piflow", "res_multistep", "dpmpp_2m"}
+
+
+def _spectral_ok(plan: dict, mode: str) -> bool:
+    """tela 0.5.23 --spectral cannot be combined with windows, remake, dub, extend, guidance, slg, canvas / mask,
+    ControlNet, latent upscaler or denoise < 1, and needs one of five samplers."""
+    r = plan["req"]
+    if MODES.get(mode, {}).get("remake") or any(r.get(k) for k in (
+            "window_frames", "dub", "extend", "guidance", "slg", "controlnet", "latent_upscaler", "canvas", "mask")):
+        return False
+    if r.get("sampler") and str(r["sampler"]) not in SPECTRAL_SAMPLERS:
+        return False
+    return not any(str(o).startswith(("denoise=", "keyframe-until=")) for o in r.get("options", []))
 
 
 def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: int) -> dict[str, Any]:

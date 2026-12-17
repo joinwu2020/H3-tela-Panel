@@ -50,7 +50,8 @@ class UpscaleTab(ttk.Frame):
 
         cb = lambda key, vals, w=14: ttk.Combobox(self, textvariable=self.v[key], values=vals,  # noqa: E731
                                                    state="readonly", width=w)
-        row("model", cb("model", MODELS), "up_model_hint")
+        from h3panel.widgets import FilterCombo
+        row("model", FilterCombo(self, textvariable=self.v["model"], values=MODELS, width=14), "up_model_hint")
         row("scale", cb("scale", ["x2", "x4", "x1"], 6), "up_scale_hint")
         row("detail", ttk.Spinbox(self, textvariable=self.v["detail"], from_=0, to=1, increment=0.05, width=8),
             "up_detail_hint")

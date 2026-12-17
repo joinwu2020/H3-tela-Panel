@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-16-2
+# H3 Panel 2026-12-17
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -324,6 +324,10 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261217
+- 配合 tela v0.5.23：設定新增「Spectral Tracing 加速」（`--spectral on`，約快 1.2–1.3 倍）；遇到分窗、Remake、配音、續接、ControlNet、SelfLift、組合引導 / SLG 或不支援的採樣器時自動略過，並改用 `tela render` 執行
+- 所有模型選單統一成同一個「打字篩選」元件（檢查點、LoRA、ControlNet、RefMod、Dial、放大模型、文字編碼器、T8 GGUF）：欄位直接打關鍵字，下方即時列出符合項目（不分大小寫，空白分隔多個關鍵字需全部符合），↑↓ 選、Enter 或點選確定；RefMod / Dial 清單下方可打字快速加入
 
 ### 20261216-2
 - 配合 tela v0.5.22（設定頁新增，參考 Tela-H3-Studio 0.5.x 的對應選項）：

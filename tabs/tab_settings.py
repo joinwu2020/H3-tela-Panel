@@ -19,7 +19,7 @@ SECTIONS = [
         ("spark", "combo", ["on", "off"]), ("crf", "int"), ("extra_args", "text"),
         ("engine", "combo", ["serve", "render"]), ("preview", "combo", ["on", "auto", "vae", "linear", "off"]), ("preview_fps", "combo", ["", "6", "12", "24", "full"]),
         ("vae_dec", "combo", ["int8", "fp16", "int8:bf16", "int4"]), ("text_quant", "combo", ["auto", "int8", "w4a8", "w4a16", "nvfp4a8", "bf16"]),
-        ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
+        ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
     ]),
     ("sec_t8", [
         ("t8_node_dir", "dir"), ("t8_source", "combo", ["api", "local"]), ("t8_engine", "combo", ["auto", "official", "t8"]),
@@ -92,10 +92,17 @@ class SettingsTab(ttk.Frame):
             lo, hi = (1024, 65535) if typ == "port" else (0, 999)
             ttk.Spinbox(box, textvariable=var, from_=lo, to=hi, width=8).grid(row=r, column=1, sticky="w")
         elif typ == "gguf":
-            cb = ttk.Combobox(box, textvariable=var)
+            from h3panel.widgets import FilterCombo
+            cb = FilterCombo(box, textvariable=var, free_text=True)   # free text allowed (GGUF outside models_dir)
             cb.grid(row=r, column=1, sticky="ew")
             self.gguf_boxes.append(cb)
             ttk.Button(box, text="↻", width=3, command=self.fill_gguf).grid(row=r, column=2, padx=4)
+        elif key == "text_encoder":                  # same type-to-filter picker as the other model fields
+            from h3panel.widgets import FilterCombo
+            cb = FilterCombo(box, textvariable=var, free_text=True)
+            cb.bind("<FocusIn>", lambda e, c=cb: c.set_all(sorted(
+                p.name for p in (core.models_dir(self.app.settings) / "text_encoders").glob("*.safetensors"))), add="+")
+            cb.grid(row=r, column=1, sticky="ew")
         else:
             e = ttk.Entry(box, textvariable=var, show="•" if typ == "password" else "")
             e.grid(row=r, column=1, sticky="ew")

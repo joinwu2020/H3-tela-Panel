@@ -12,11 +12,191 @@ from typing import Any, Callable
 
 from . import core
 
+
+class FilterCombo(ttk.Combobox):
+    """Model / LoRA picker: type in the box and the list under it filters live (case-insensitive, several words =
+    all must match). The list is drawn inside the same window (no popup window), so the keyboard focus never
+    leaves the box. ↑↓ move, Enter / click picks, Esc closes. The ▼ arrow also shows only the filtered entries."""
+
+    def __init__(self, master, values=(), free_text: bool = False, **kw):
+        kw["state"] = "normal"
+        kw.pop("postcommand", None)
+        super().__init__(master, values=list(values), **kw)
+        self._all = list(values)
+        self._free = free_text
+        self._last = self.get()
+        self._lb: tk.Listbox | None = None
+        self._hits: list[str] = []
+        self.bind("<KeyRelease>", self._on_key, add="+")
+        self.bind("<Down>", self._down, add="+")
+        self.bind("<Up>", self._up, add="+")
+        self.bind("<Return>", self._enter, add="+")
+        self.bind("<KP_Enter>", self._enter, add="+")
+        self.bind("<Escape>", lambda e: self._close(), add="+")
+        self.bind("<FocusOut>", lambda e: self.after(200, self._focus_out), add="+")
+        self.bind("<<ComboboxSelected>>", lambda e: self._remember(), add="+")
+        self.bind("<Destroy>", lambda e: self._close(), add="+")
+
+    # ---- list handling -------------------------------------------------------------------------------------------
+    def set_all(self, values) -> None:
+        self._all = list(values)
+        ttk.Combobox.configure(self, values=self._all)
+
+    def __setitem__(self, key, value):
+        if key == "values":
+            self.set_all(value)
+        else:
+            super().__setitem__(key, value)
+
+    def configure(self, cnf=None, **kw):
+        if "values" in kw:
+            self.set_all(kw.pop("values"))
+            if not kw and not cnf:
+                return None
+        return super().configure(cnf, **kw)
+
+    config = configure
+
+    def current(self, newindex=None):
+        if newindex is None:
+            v = self.get()
+            return self._all.index(v) if v in self._all else -1
+        self.set(self._all[newindex])
+        self._remember()
+        return None
+
+    def _remember(self) -> None:
+        self._last = self.get()
+        self._close()
+
+    def _filter(self, text: str) -> list[str]:
+        words = text.lower().split()
+        if not words:
+            return list(self._all)
+        return [v for v in self._all if all(w in v.lower() for w in words)]
+
+    # ---- keyboard ------------------------------------------------------------------------------------------------
+    _NAV = {"Up", "Down", "Return", "KP_Enter", "Escape", "Tab", "ISO_Left_Tab", "Shift_L", "Shift_R",
+            "Control_L", "Control_R", "Alt_L", "Alt_R", "Left", "Right", "Home", "End"}
+
+    def _on_key(self, e):
+        if e.keysym in self._NAV:
+            return None
+        hits = self._filter(self.get())
+        ttk.Combobox.configure(self, values=hits)     # the ▼ list shows the same filtered entries
+        self._show(hits)
+        return None
+
+    def _down(self, e):
+        if self._lb is None:
+            hits = self._filter(self.get())
+            ttk.Combobox.configure(self, values=hits)
+            self._show(hits)
+            return "break"
+        self._step(1)
+        return "break"
+
+    def _up(self, e):
+        if self._lb is None:
+            return None
+        self._step(-1)
+        return "break"
+
+    def _step(self, d: int) -> None:
+        lb = self._lb
+        n = lb.size()
+        if not n:
+            return
+        cur = lb.curselection()
+        i = (cur[0] + d) if cur else (0 if d > 0 else n - 1)
+        i = max(0, min(n - 1, i))
+        lb.selection_clear(0, "end")
+        lb.selection_set(i)
+        lb.activate(i)
+        lb.see(i)
+
+    def _enter(self, e):
+        if self._lb is not None:
+            cur = self._lb.curselection()
+            if cur:
+                self._choose(self._hits[cur[0]])
+            elif len(self._hits) >= 1:
+                self._choose(self._hits[0])
+            return "break"
+        return None
+
+    def _choose(self, value: str) -> None:
+        self._close()
+        self.set(value)
+        self.icursor("end")
+        self._last = value
+        ttk.Combobox.configure(self, values=self._all)
+        self.event_generate("<<ComboboxSelected>>")
+
+    # ---- the in-window list --------------------------------------------------------------------------------------
+    def _show(self, hits: list[str]) -> None:
+        self._hits = hits
+        if not hits:
+            self._close()
+            return
+        top = self.winfo_toplevel()
+        if self._lb is None:
+            self._lb = tk.Listbox(top, takefocus=0, activestyle="none", exportselection=False,
+                                  relief="solid", borderwidth=1, highlightthickness=0)
+            self._lb.bind("<ButtonPress-1>", self._click)
+            self._lb.bind("<MouseWheel>", lambda e: (self._lb.yview_scroll(-1 if e.delta > 0 else 1, "units"),
+                                                     "break")[1])
+            self._lb.bind("<Button-4>", lambda e: (self._lb.yview_scroll(-1, "units"), "break")[1])
+            self._lb.bind("<Button-5>", lambda e: (self._lb.yview_scroll(1, "units"), "break")[1])
+        lb = self._lb
+        lb.delete(0, "end")
+        for h in hits:
+            lb.insert("end", h)
+        lb.configure(height=min(12, len(hits)))
+        self.update_idletasks()
+        x = self.winfo_rootx() - top.winfo_rootx()
+        y = self.winfo_rooty() - top.winfo_rooty() + self.winfo_height()
+        w = max(self.winfo_width(), 360)
+        w = min(w, max(120, top.winfo_width() - x))
+        rows = min(12, len(hits))
+        h = rows * (lb.winfo_reqheight() // max(1, int(lb.cget("height")))) + 2
+        if y + h > top.winfo_height():                 # no room below: open upwards
+            y = max(0, self.winfo_rooty() - top.winfo_rooty() - h)
+        lb.place(x=x, y=y, width=w, height=h)
+        lb.lift()
+
+    def _click(self, e):
+        i = self._lb.nearest(e.y)
+        if 0 <= i < len(self._hits):
+            self._choose(self._hits[i])
+        return "break"
+
+    def _close(self) -> None:
+        if self._lb is not None:
+            try:
+                self._lb.destroy()
+            except tk.TclError:
+                pass
+            self._lb = None
+
+    def _focus_out(self) -> None:
+        try:
+            if self.focus_get() is self:
+                return
+        except (KeyError, tk.TclError):
+            pass
+        self._close()
+        ttk.Combobox.configure(self, values=self._all)
+        if not self._free and self.get() not in self._all:
+            self.set(self._last)
+
+
 try:
     from tkinterdnd2 import DND_FILES, TkinterDnD  # type: ignore
     HAS_DND = True
 except Exception:  # noqa: BLE001
     DND_FILES, TkinterDnD, HAS_DND = None, None, False
+
 
 
 def make_root() -> tk.Tk:
@@ -136,6 +316,45 @@ def _initial(kind: str = "") -> dict:
     return {"initialdir": d} if d and Path(d).is_dir() else {}
 
 
+MODEL_KINDS = {"refmod": "refmods", "cnet": "model_patches", "dial": "dials"}
+
+
+def model_files(kind: str) -> dict[str, str]:
+    """name → path of the model files of one kind under models_dir (RefMods, ControlNets, Dials)."""
+    sub = MODEL_KINDS.get(kind)
+    if not sub or not REFMOD_DIR["path"]:
+        return {}
+    root = Path(REFMOD_DIR["path"]).parent / sub
+    exts = core.EXT.get(kind, (".safetensors",))
+    out: dict[str, str] = {}
+    if root.is_dir():
+        for p in sorted(root.rglob("*")):
+            if p.suffix.lower() in exts:
+                out.setdefault(str(p.relative_to(root)), str(p))
+    return out
+
+
+def model_picker(master, kind: str, on_pick: Callable[[str], None], textvariable=None) -> "FilterCombo":
+    """One shared type-to-filter picker for every model folder (refreshes its list each time it gets focus)."""
+    cb = FilterCombo(master, textvariable=textvariable, free_text=True)
+    files: dict[str, str] = {}
+
+    def refresh(e=None):
+        files.clear()
+        files.update(model_files(kind))
+        cb.set_all(list(files))
+
+    def picked(e=None):
+        name = cb.get()
+        if name in files:
+            on_pick(files[name])
+
+    cb.bind("<FocusIn>", refresh, add="+")
+    cb.bind("<<ComboboxSelected>>", picked, add="+")
+    refresh()
+    return cb
+
+
 def _types(kind: str, t) -> list[tuple[str, str]]:
     exts = core.EXT.get(kind, ())
     return [(t("kind_" + kind), " ".join("*" + e for e in exts)), (t("all_files"), "*.*")]
@@ -156,6 +375,12 @@ class FileList(ttk.Frame):
         self.columnconfigure(0, weight=1)
         self.lb.bind("<Delete>", lambda e: self.remove())
         self.lb.bind("<Double-Button-1>", lambda e: self._open())
+        if kind in MODEL_KINDS:                       # model folder: type a keyword to add (same picker everywhere)
+            def add_one(p: str) -> None:
+                self.extend([p])
+                self.after(1, lambda: quick.set(""))
+            quick = model_picker(self, kind, add_one)
+            quick.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         enable_drop(self.lb, self.extend)
         self._render()
 
@@ -216,7 +441,10 @@ class FileField(ttk.Frame):
         super().__init__(master)
         self.kind, self.t = kind, t
         self.var = tk.StringVar()
-        e = ttk.Entry(self, textvariable=self.var)
+        if kind in MODEL_KINDS:                       # model folder: type to filter (same picker as LoRA / checkpoint)
+            e = model_picker(self, kind, self.var.set, textvariable=self.var)
+        else:
+            e = ttk.Entry(self, textvariable=self.var)
         e.pack(side="left", fill="x", expand=True)
         ttk.Button(self, text="…", width=3, command=self.browse).pack(side="left", padx=(4, 0))
         ttk.Button(self, text="✕", width=3, command=lambda: self.var.set("")).pack(side="left")
@@ -262,7 +490,7 @@ class LoraList(ttk.Frame):
         f.pack(fill="x", pady=1)
         row = {"frame": f, "file": tk.StringVar(value=file), "st": tk.StringVar(value=f"{float(strength):g}"),
                "mode": tk.StringVar(value=mode if mode in self.MODES else "auto")}
-        row["box"] = ttk.Combobox(f, textvariable=row["file"], values=self.files, state="readonly")
+        row["box"] = FilterCombo(f, textvariable=row["file"], values=self.files)
         row["box"].pack(side="left", fill="x", expand=True)
         row["box"].bind("<<ComboboxSelected>>", lambda e: self.on_pick and self.on_pick(row))
         ttk.Label(f, text=self.t("f_lora_strength")).pack(side="left", padx=(6, 2))
@@ -379,7 +607,7 @@ class ModeForm(ttk.Frame):
         # model row
         self._label(r, "checkpoint")
         self.ckpt = tk.StringVar()
-        self.ckpt_box = ttk.Combobox(self, textvariable=self.ckpt, state="readonly")
+        self.ckpt_box = FilterCombo(self, textvariable=self.ckpt)
         self.ckpt_box.grid(row=r, column=1, sticky="ew", pady=3)
         ttk.Button(self, text="↻", width=3, command=lambda: self.refresh_models(True)).grid(row=r, column=2, padx=(4, 0))
         r += 1
