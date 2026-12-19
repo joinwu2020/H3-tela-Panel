@@ -19,7 +19,7 @@ SECTIONS = [
         ("spark", "combo", ["on", "off"]), ("crf", "int"), ("extra_args", "text"),
         ("engine", "combo", ["serve", "render"]), ("preview", "combo", ["on", "auto", "vae", "linear", "off"]), ("preview_fps", "combo", ["", "6", "12", "24", "full"]),
         ("vae_dec", "combo", ["int8", "fp16", "int8:bf16", "int4"]), ("text_quant", "combo", ["auto", "int8", "w4a8", "w4a16", "nvfp4a8", "bf16"]),
-        ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
+        ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on", "speed"]), ("video_codec", "combo", ["libx264", "h264_nvenc", "auto"]), ("video_preset", "combo", ["", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "veryfast", "medium", "slow"]), ("cuda_graph", "combo", ["off", "auto", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
     ]),
     ("sec_t8", [
         ("t8_node_dir", "dir"), ("t8_source", "combo", ["api", "local"]), ("t8_engine", "combo", ["auto", "official", "t8"]),

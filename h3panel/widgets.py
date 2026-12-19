@@ -319,6 +319,28 @@ def _initial(kind: str = "") -> dict:
 MODEL_KINDS = {"refmod": "refmods", "cnet": "model_patches", "dial": "dials"}
 
 
+def stop_button(master, app) -> ttk.Button:
+    """'■ Stop tela' for every tab: kills the running tela.exe at once (queued jobs keep waiting).
+    Enabled only while a job runs."""
+    btn = ttk.Button(master, text="■ " + app.t("stop_tela"), state="disabled")
+
+    def stop() -> None:
+        if app.queue.stop_current():
+            app.status(app.t("tela_stopped"))
+        btn.configure(state="disabled")
+
+    def poll() -> None:
+        try:
+            btn.configure(state="normal" if app.queue.current else "disabled")
+            btn.after(400, poll)
+        except tk.TclError:
+            pass
+
+    btn.configure(command=stop)
+    btn.after(400, poll)
+    return btn
+
+
 def model_files(kind: str) -> dict[str, str]:
     """name → path of the model files of one kind under models_dir (RefMods, ControlNets, Dials)."""
     sub = MODEL_KINDS.get(kind)
@@ -682,6 +704,7 @@ class ModeForm(ttk.Frame):
         bf = ttk.Frame(self)
         bf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         ttk.Button(bf, text=self.t("submit"), command=self.submit, style="Accent.TButton").pack(side="right")
+        stop_button(bf, self.app).pack(side="right", padx=(0, 6))
         ttk.Button(bf, text=self.t("show_cmd"), command=self.show_cmd).pack(side="right", padx=6)
         ttk.Button(bf, text=self.t("reset_form"), command=self.reset).pack(side="left")
         self.refresh_models()

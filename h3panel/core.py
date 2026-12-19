@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261217"
+PANEL_VERSION = "20261219"
 import hashlib
 import json
 import os
@@ -103,7 +103,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "text_quant": "auto",      # --quant text=auto|int8|w4a8|w4a16|nvfp4a8|bf16
     "refiner_residency": "auto",  # --refiner-residency auto|host
     "spark_reblock": "auto",
-    "spectral": "off",         # tela 0.5.23 Spectral Tracing (--spectral on): ~1.2-1.3x faster, auto-skipped when incompatible   # --spark-reblock-reuse: auto = off for ≤ 4-step windowed runs (tela docs), else tela default
+    "spectral": "off",         # off | on | speed (tela 0.5.24: speed also shrinks dense refs / guide on coarse steps)
+    "video_codec": "libx264",  # tela 0.5.24 --video-codec libx264 | h264_nvenc | auto
+    "video_preset": "",        # --video-preset (p1..p7 for NVENC, ultrafast..placebo for x264); empty = tela default
+    "cuda_graph": "auto",      # --cuda-graph off | auto | on (render)         # tela 0.5.23 Spectral Tracing (--spectral on): ~1.2-1.3x faster, auto-skipped when incompatible   # --spark-reblock-reuse: auto = off for ≤ 4-step windowed runs (tela docs), else tela default
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
     "t8_source": "api",        # api | local
     "t8_api_base": "",
@@ -355,6 +358,10 @@ def find_latent_upscaler(kind: str, s: "Settings") -> str:
         return ""
     for f in sorted(d.rglob("*.safetensors")):
         n = f.name.lower()
+        if kind == "refvsr":
+            if re.search(r"refvsr|taomate", n) and "adapter" not in n and "lora" not in n:
+                return str(f)
+            continue
         if (kind == "lms" and "lms" in n) or (kind != "lms" and "3d_conv" in n and "lms" not in n):
             return str(f)
     return ""
@@ -425,7 +432,7 @@ def _schools(turbo: str, anyflow: str, pika: str, ref: bool = False) -> list[dic
         {"id": "czx15", "sampler": "euler", "cfg": 1, "knots": KCZX15, "render": True, "ckpt": own,
          "extra": ["--spark-tau", "1.3", "--spark-warmup", "0.2", "--spark-min-rows", "12288"]},
         {"id": "native25", "sampler": "euler", "cfg": 1, "steps": 25, "render": True, "ckpt": own,
-         "extra": ["--step-cache", "tea", "--step-cache-thresh", "0.15"]},
+         "extra": ["--step-cache", "liteca"]},          # tela 0.5.24 LiteCa: 10+ step deterministic schedules
         {"id": "pih3", "sampler": "piflow", "cfg": 1, "steps": 4, "render": True, "dwd": DWD_PIH3, "ckpt": CK_FL_INT8},
     ]
 
@@ -543,7 +550,7 @@ for _k in ("t2v", "fl", "ref"):
 # SelfLift latent upscaler (tela 0.5.20 --latent-upscaler): two-stage sampling, low-res S1 + high-res S2
 for _k in ("t2v", "fl", "ref"):
     MODES[_k]["fields"] += [
-        {"key": "latent_up", "type": "combo", "options": ["off", "3d-conv", "lms"], "default": "off"},
+        {"key": "latent_up", "type": "combo", "options": ["off", "3d-conv", "lms", "refvsr"], "default": "off"},
         {"key": "latent_scale", "type": "combo", "options": ["x1.5", "x2"], "default": "x2"},
     ]
 # training-free steering vectors (--dial name[:strength])
@@ -580,13 +587,16 @@ MODES["dub"] = {"ckpt_hint": r"ref2va|singularity|fl2va", "dub": True, "fields":
 ]}
 PRESETS["dub"] = [dict(p) for p in PRESETS["ref"]]
 # Ideogram 4.6 dev (tela 0.5.21): 9.3B CFG-free DiT, 12 Euler steps, Qwen3-VL-8B text, Flux.2 VAE, --snapback
-IDEO_TASKS = ["t2i", "edit", "outfit", "sheet", "relight", "fusion"]
+IDEO_TASKS = ["t2i", "edit", "outfit", "sheet", "relight", "fusion", "inpaint"]
 MODES["ideo"] = {"ckpt_hint": r"ideogram", "ckpt_only": r"ideogram", "image": True, "ideogram": True, "fields": [
     {"key": "task", "type": "combo", "options": IDEO_TASKS, "default": "t2i"},
     {"key": "pics", "type": "files", "kind": "image", "optional": True},
     {"key": "ratio", "type": "combo", "options": ["auto", "1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "2:1", "3:1"],
      "default": "auto"},
     {"key": "ideo_mp", "type": "combo", "options": ["1", "1.5", "2", "4"], "default": "1"},
+    {"key": "ideo_mask", "type": "file", "kind": "image", "optional": True},       # inpaint: white = repaint
+    {"key": "ideo_feather", "type": "int", "default": 20, "min": 0, "max": 200},
+    {"key": "ideo_denoise", "type": "float", "default": 0.9, "min": 0.05, "max": 1.0},
     {"key": "snapback", "type": "combo", "options": ["auto", "on", "off"], "default": "auto"},
     {"key": "steps", "type": "int", "default": 12, "min": 1, "max": 50},
     {"key": "count", "type": "int", "default": 1, "min": 1, "max": 20},
@@ -833,8 +843,9 @@ def build_plan(*a, **k) -> dict[str, Any]:
             steps = len(kn.split(",")) - 1
         if 0 < steps <= 4:                      # tela docs: 4-step + windows → reuse on can drop the subject
             g += ["--spark-reblock-reuse", "off"]
-    if str(s.get("spectral") or "off") == "on" and _spectral_ok(plan, k.get("mode") or a[0]):
-        g += ["--spectral", "on"]
+    sp = str(s.get("spectral") or "off")
+    if sp in ("on", "speed") and _spectral_ok(plan, k.get("mode") or a[0]):
+        g += ["--spectral", sp]
         pr["force_render"] = True               # per-request flag; tela serve reads it from JSON only
     pr["globals"] = g
     return plan
@@ -897,6 +908,8 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         pics = list(v.get("pics") or [])
         if task != "t2i" and not pics:
             raise JobError("err_ideo_refs")
+        if task == "inpaint" and not (v.get("ideo_mask") and Path(v["ideo_mask"]).is_file()):
+            raise JobError("err_ideo_mask")
         if task in ("outfit",) and len(pics) < 2:
             raise JobError("err_ideo_outfit")
         if len(pics) > 3:
@@ -918,6 +931,13 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         elif not pics:
             req["size"] = ideo_size("2:1" if task == "sheet" else "1:1", mp)
         # auto with references: no --size → tela sizes from ref[0] (needed for pixel-exact --snapback)
+        if task == "inpaint":                  # tela 0.5.24 native masked inpainting: first picture = canvas
+            fe = int(v.get("ideo_feather") or 0)
+            req["canvas"] = A(pics[0])
+            req["mask"] = A(v["ideo_mask"]) + (f":feather={fe}" if fe else "")
+            req["options"] = [f"denoise={float(v.get('ideo_denoise') or 0.9):g}"]
+            req.pop("size", None)
+            pics = pics[1:]
         if pics:
             req["refs"] = [A(p) for p in pics]
             req["snapback"] = snap
@@ -1138,6 +1158,21 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
                 raise JobError("err_slg_cn")
             req["slg"] = slg
     lu = str(v.get("latent_up") or "off")
+    if lu == "refvsr" and not spec.get("remake"):
+        # tela 0.5.24 TaoMate-RefVSR: spatial-residual upsampler (auto-detected) + its adapter LoRA, 2K output
+        if "window_frames" in req:
+            raise JobError("err_lu_window")
+        f = find_latent_upscaler("refvsr", s)
+        if not f:
+            raise JobError("err_lu_missing_refvsr")
+        ad = find_lora(scan_models(s).get("loras", []), r"re:refvsr||taomate")
+        if not ad:
+            raise JobError("err_refvsr_lora")
+        if not any(Path(x[0]).name == Path(ad).name for x in profile["loras"] or []):
+            profile["loras"] = list(profile["loras"] or []) + [(A(ad), 1.0, "")]
+            profile["no_lora"] = False
+        req["latent_upscaler"] = f"{A(f)}:{v.get('latent_scale') or 'x2'}"
+        lu = "off"
     if lu != "off" and not spec.get("remake"):
         if "window_frames" in req:
             raise JobError("err_lu_window")
@@ -1250,6 +1285,9 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
         cmd += ["--upscaler", r["upscaler"]]
     if r.get("latent_upscaler"):
         cmd += ["--latent-upscaler", r["latent_upscaler"]]
+    for k in ("canvas", "mask"):
+        if r.get(k):
+            cmd += ["--" + k, r[k]]
     if r.get("controlnet"):
         cmd += ["--controlnet", r["controlnet"], "--control", r["control"]]
     for d in r.get("dials", []):
@@ -1265,7 +1303,25 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     md = str(s.get("metadata") or "embed")
     if md in ("sidecar", "none"):
         cmd += ["--metadata", md]
+    cmd += video_flags(s, r)
+    cg = str(s.get("cuda_graph") or "off")
+    if cg in ("on", "auto"):
+        cmd += ["--cuda-graph", cg]
     return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
+
+
+def video_flags(s: "Settings", r: dict | None = None) -> list[str]:
+    """tela 0.5.24 H.264 encoder: --video-codec libx264 | h264_nvenc | auto, --video-preset … (.mp4 output only)."""
+    if r is not None and not str(r.get("out") or "").lower().endswith(".mp4"):
+        return []
+    f = []
+    vc = str(s.get("video_codec") or "libx264")
+    if vc in ("h264_nvenc", "auto"):
+        f += ["--video-codec", vc]
+    vp = str(s.get("video_preset") or "").strip()
+    if vp:
+        f += ["--video-preset", vp]
+    return f
 
 
 def prompt_file(text: str, s: "Settings | None" = None) -> str:
@@ -1338,6 +1394,18 @@ def _read_lines(stream, emit: Callable[[str], None]) -> None:
 PREVIEW_FILE = DATA / "preview" / "current.json"
 PREVIEW_LAST: dict = {}
 _PREVIEW_PROC: list = [None]
+_QUEUE: list = [None]
+
+
+def tela_pid() -> int:
+    """PID of the tela.exe running the current job (one-shot render or tela serve), 0 if none."""
+    q = _QUEUE[0]
+    if q is None or not q.current:
+        return 0
+    for p in (q.proc, getattr(q.serve, "proc", None)):
+        if p is not None and p.poll() is None:
+            return p.pid
+    return 0
 
 
 def write_preview(d: dict) -> None:
@@ -1347,7 +1415,8 @@ def write_preview(d: dict) -> None:
     try:
         PREVIEW_FILE.parent.mkdir(parents=True, exist_ok=True)
         tmp = PREVIEW_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(dict(d, t=time.time()), ensure_ascii=False), encoding="utf-8")
+        tmp.write_text(json.dumps(dict(d, t=time.time(), pid=tela_pid() if d.get("state") == "running" else 0),
+                                  ensure_ascii=False), encoding="utf-8")
         tmp.replace(PREVIEW_FILE)
     except OSError:
         pass
@@ -1485,7 +1554,8 @@ class TelaServe:
             self.stop()
             self.port = _free_port(int(self.s.get("tela_port") or 8765))
             exe = tela_exe(self.s)
-            cmd = [exe, "serve", *_profile_flags(profile), "--preview", "off", "--listen", f"127.0.0.1:{self.port}"]
+            cmd = [exe, "serve", *_profile_flags(profile), *video_flags(self.s), "--preview", "off",
+                   "--listen", f"127.0.0.1:{self.port}"]
             # tela 0.5.18+ disables the POST /render endpoint unless asked; older versions do not know the flag
             if self.force_legacy or serve_supports(exe, LEGACY_FLAG):
                 cmd.append(LEGACY_FLAG)
@@ -1691,6 +1761,7 @@ class Queue:
         self.cond = threading.Condition()
         self.history: list[dict] = load_json(HISTORY_FILE, [])
         self.serve = TelaServe(settings, self._serve_log)
+        _QUEUE[0] = self
         import atexit
         atexit.register(self.serve.stop)          # never leave tela serve holding VRAM, even after a crash
         threading.Thread(target=self._worker, daemon=True).start()
@@ -1765,6 +1836,14 @@ class Queue:
                     return
             if self.current and self.current["id"] == jid:
                 self._abort_current()
+
+    def stop_current(self) -> bool:
+        """Kill the tela.exe of the running job right now (the queued jobs keep waiting)."""
+        with self.cond:
+            if not self.current:
+                return False
+            self._abort_current()
+            return True
 
     def cancel_all(self) -> None:
         with self.cond:
@@ -1953,7 +2032,7 @@ class Queue:
             job["error"] = "\n".join(tail[-12:]) or f"exit {rc}"
         if preview:
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
-                           "rows": PREVIEW_LAST.get("rows", []), "state": "failed" if rc else "done",
+                           "rows": PREVIEW_LAST.get("rows", []), "state": "cancelled" if job.get("cancel") else ("failed" if rc else "done"),
                            "out": job.get("out", "")})
         if job["plan"].get("prep") and rc == 0 and not job.get("cancel"):
             self._trim_output(job, emit)

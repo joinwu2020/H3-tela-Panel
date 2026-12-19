@@ -59,6 +59,37 @@ def alignment_line(route: Route, eff: float) -> str:
     return ""
 
 
+TASKS = {   # per-route task wording (Tela-H3-Studio comfy_llm.run_polish_prompt / run_ai_write_prompt)
+    "Ref2VA": "Rewrite the user's multi-reference video draft into a complete MiniMax-H3 Ref2VA 6-section prompt. "
+              "Keep all <Picture N>, <Video N>, <Audio N> and <Subject N> tags consistent.",
+    "FL2VA": "Rewrite the user's draft into a complete MiniMax-H3 FL2VA prompt connecting first frame <Picture 1> to "
+             "last frame <Picture 2> along a smooth, continuous physical path.",
+    "L2VA": "Rewrite the user's draft into a complete MiniMax-H3 L2VA prompt where <Picture 1> is the final frame: infer "
+            "a plausible opening state and converge smoothly onto <Picture 1> at the end.",
+    "I2VA": "Rewrite the user's draft into a complete MiniMax-H3 I2VA prompt anchored on <Picture 1> as the starting "
+            "frame: [Shot 1] describes the subjects, clothing, composition and scene of <Picture 1> before moving forward.",
+    "T2VA": "Rewrite the user's draft into a complete MiniMax-H3 T2VA prompt with concrete camera moves, continuous "
+            "physical actions and synchronized sound.",
+}
+
+
+def runtime_rules(route: Route, eff: float) -> str:
+    """Official pacing / shot / dialogue / sound rules (Studio _build_h3_video_prompt_rules)."""
+    body = "detailed_description" if route.kind == "Ref2VA" else "integrated_multimodal_description"
+    return (
+        "Pace camera motion, physical actions and dialogue naturally for this exact duration without repeating scenes. "
+        f"Start {body} with '[Shot 1]' stating the visual style and the opening framing (no timestamp on Shot 1). "
+        "If a scene cut happens, write '[Shot 2] At 00:xx.xxx, the camera cuts to ...' with strictly increasing timestamps. "
+        "Dialogue: ONLY write spoken lines when the user's notes mention speech, dialogue, talking or give lines; never "
+        "invent dialogue for silent shots. When there is dialogue, use stable speaker IDs and exactly this format: "
+        "(S1) says: <d>[Chinese] verbatim line</d> (or <d>[English] ...</d>). Keep each line short (6-16 Chinese "
+        "characters or 3-8 English words), one speaker per shot, never let a line cross a shot cut or a '||' window "
+        "boundary, keep the language of the user's line, never translate it, never add a translation in brackets and "
+        "never repeat it. overall_soundscape: 1-3 concise English sentences of ambient sound and physical foley only "
+        "(no dialogue). non_diegetic_music: write 'N/A' unless the user explicitly asks for background music / BGM / score. "
+        "Use positive wording (describe what is there, not what is absent).")
+
+
 def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, float]:
     route = route_for(mode, values)
     guide = (SKILL_DIR / route.guide).read_text(encoding="utf-8").strip()
@@ -79,10 +110,11 @@ def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, f
     first = (f"Begin the first block with this exact line (replace N with the final shot number), then one blank line:\n{align}\n"
              if align else "Do not write any image-alignment line; start directly with the first section header.\n")
     sys = (f"=== OFFICIAL MiniMax-H3 PROMPT GUIDE ({route.guide}) ===\n{guide}\n\n"
-           f"=== TASK ===\nRewrite the user's notes into a MiniMax-H3 {route.kind} prompt following the guide. "
-           "Write everything in English; keep dialogue / lyrics inside <d>[Language] ...</d> and visible on-screen text "
+           f"=== TASK ===\n{TASKS.get(route.kind, '')} Follow the guide. "
+           + ("<Video 1> is an attached motion reference video (not shown); keep its tag. " if values.get("video") else "")
+           + "Write everything in English; keep dialogue / lyrics inside <d>[Language] ...</d> and visible on-screen text "
            "in their original language. Reference images, when attached, are shown in order as Picture 1, 2, ...\n\n"
-           f"=== TIMING ===\n{timing}\n\n"
+           f"=== TIMING ===\n{timing}\n\n=== RULES ===\n{runtime_rules(route, eff)}\n\n"
            f"=== OUTPUT FORMAT ===\n{first}Use these exact lowercase section headers in this order:\n{heads}\n"
            "Output only the plain-text prompt: no markdown fences, no commentary.")
     return sys, route, beats, eff

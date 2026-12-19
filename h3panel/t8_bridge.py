@@ -324,7 +324,7 @@ def _json_reply(text: str) -> dict:
 
 
 def _guide_strip(values: dict[str, Any], s: dict) -> str:
-    """3 frames of the guide (start of the chosen range, middle, late) side by side → JPEG, like Studio."""
+    """Time-ordered contact sheet of the guide (1 / 6 / 9 / 12 frames, Studio _video_frames_to_data_uri) → JPEG."""
     from . import core as _core
     import subprocess
     import time as _t
@@ -335,14 +335,21 @@ def _guide_strip(values: dict[str, Any], s: dict) -> str:
     meta = _core.probe_video(guide)
     start = float(values.get("start") or 0)
     dur = float(values.get("seconds") or 0) or max(0.0, (meta["duration"] or 0) - start)
-    stamps = [start] + ([start + dur * 0.5, start + dur * 0.85] if dur > 1.5 else [])
-    cw, ch = (288, 512) if meta["h"] > meta["w"] else (512, 288)
+    n = 1 if dur <= 1.5 else (6 if dur <= 5 else (9 if dur <= 15 else 12))
+    stamps = [start + max(0.0, dur * (0.02 + 0.96 * i / max(1, n - 1))) for i in range(n)] if n > 1 else [start]
+    cols = 3 if n <= 9 else 4
+    portrait = meta["h"] > meta["w"]
+    cw, ch = ((288, 512) if cols == 3 else (216, 384)) if portrait else ((448, 252) if cols == 3 else (352, 198))
     fit = f"scale={cw}:{ch}:force_original_aspect_ratio=decrease,pad={cw}:{ch}:(ow-iw)/2:(oh-ih)/2,setsar=1"
     ins: list[str] = []
     for t in stamps:
         ins += ["-ss", f"{t:.2f}", "-i", guide]
-    graph = "".join(f"[{i}:v]{fit}[f{i}];" for i in range(len(stamps)))
-    graph += "".join(f"[f{i}]" for i in range(len(stamps))) + (f"hstack=inputs={len(stamps)}" if len(stamps) > 1 else "null")
+    graph = "".join(f"[{i}:v]{fit}[f{i}];" for i in range(n)) + "".join(f"[f{i}]" for i in range(n))
+    if n > 1:
+        lay = "|".join(f"{(i % cols) * cw}_{(i // cols) * ch}" for i in range(n))
+        graph += f"xstack=inputs={n}:layout={lay}:fill=0x141414"
+    else:
+        graph = f"[0:v]{fit}"
     out = _core.DATA / "frames" / f"_llm_{int(_t.time() * 1000)}.jpg"
     out.parent.mkdir(parents=True, exist_ok=True)
     r = subprocess.run([ff, "-y", "-v", "error", *ins, "-filter_complex", graph, "-q:v", "4", "-frames:v", "1", str(out)],
@@ -363,6 +370,8 @@ def _swap_prompt(values: dict[str, Any], brief: str, s: dict) -> str:
     strip = _guide_strip(values, s)
 
     def work(chat) -> str:
+        if values.get("prompt_style") == "h3_6section" and (pics or strip):
+            return _six_swap(values, brief, s, pics, strip, chat)
         role, target = {}, {}
         if pics:
             role = _json_reply(chat(_ROLE_SYS, "Describe the character in this reference image.", [pics[0]]))
@@ -388,6 +397,157 @@ def _swap_prompt(values: dict[str, Any], brief: str, s: dict) -> str:
     finally:
         if strip:
             Path(strip).unlink(missing_ok=True)
+
+
+# ---------------- Viggle swap, H3 6-section: one structured look at picture(s) + guide grid, then the prompt is
+# assembled in code (Tela-H3-Studio comfy_llm run_swap_watch_prompt / _compose_six_section)
+_SIX_SYS = (
+    "You analyze character-swap assets for MiniMax-H3 Ref2VA and return STRICT JSON only (no markdown fences).\n"
+    "Images supplied: <Picture 1..{n}> = replacement character and extra detail references; the last image = <Video 1> "
+    "sampled frame grid (time order left to right, top to bottom).\n"
+    "Describe character appearance ONLY from <Picture 1>, and never describe the original source performer's appearance "
+    "or clothing inside scene / shots. Use positive wording only.\n"
+    "Return JSON with keys:\n"
+    '- "char_type": "realistic" | "cartoon_3d" | "anime"\n'
+    '- "is_turnaround": boolean (true only if <Picture 1> is a multi-view turnaround sheet)\n'
+    '- "target_desc": short phrase identifying who to replace in multi-person shots, or "" for solo shots\n'
+    '- "style": concise visual look phrase (e.g. "live-action photorealistic footage")\n'
+    '- "scene": setting and lighting description of <Video 1>\n'
+    '- "cast": [{{"pic": 1, "desc": "25-40 word English description of visible face, hair, outfit and accessories in <Picture 1>"}}] (ONLY pic=1)\n'
+    '- "shots": [{{"framing": "...", "camera": "...", "action": "motion and timing in <Video 1> without naming original performer traits", "sound": "..."}}]\n'
+    '- "soundscape": concise ambient sound description\n'
+    '- "music": "N/A"')
+_PERF_LEAK = re.compile(r"\b(?:mannequin|dummy|white model|gr[ae]y model|original performer|source actor)\b|白模|灰模|假人|木偶|原演员|原演員", re.I)
+
+
+def _scrub(text: str) -> str:
+    parts = re.split(r"(?<=[.!?。！？])\s+", (text or "").strip())
+    return " ".join(p.strip() for p in parts if p.strip() and not _PERF_LEAK.search(p)).strip()
+
+
+def _inline(text: str) -> str:
+    t = re.sub(r"\s+", " ", (text or "").strip()).rstrip(".,;:")
+    return (t[0].lower() + t[1:]) if len(t) > 1 and t[0].isupper() and not t[:2].isupper() else t
+
+
+def compose_six_section(an: dict, pic_count: int, *, keep_audio: bool = True, char_type: str = "realistic",
+                        turnaround: bool = False, note: str = "") -> str:
+    """Official 6-section Ref2VA swap prompt from the structured analysis: <Picture 1> = the one new character,
+    <Picture 2..> = extra details of that character (outfit, props, face angles)."""
+    d1 = ""
+    for c in an.get("cast") or []:
+        if isinstance(c, dict) and str(c.get("pic")) == "1":
+            d1 = _scrub(str(c.get("desc") or ""))
+    d1 = (d1.rstrip(".") + ".") if d1 else "the character shown in <Picture 1>."
+    style = _inline(_scrub(str(an.get("style") or ""))) or "the same visual style as <Video 1>"
+    scene = _inline(str(an.get("scene") or ""))
+    sound = _scrub(_inline(str(an.get("soundscape") or "")))
+    music = re.sub(r"\s+", " ", str(an.get("music") or "").strip())
+    music = "N/A" if not music or re.match(r"^n\s*/?\s*a\b", music, re.I) else _inline(music)
+    prop = {"cartoon_3d": " Preserve original compact 3D cartoon head-to-body proportions.",
+            "anime": " Keep authentic anime styling and proportions."}.get(char_type, "")
+    turn = " Render only ONE unified character from the multi-view sheet." if turnaround else ""
+    env = "scene, background, lighting, props, framing, lens and camera movement"
+    out = ["subject_definitions:",
+           f"<Subject 1> is the character from <Picture 1>. {d1} Appearance is decided by <Picture 1> alone: face, hair, "
+           f"skin, body proportions, garments and accessories are rebuilt exclusively from <Picture 1> across every frame.{prop}{turn}"]
+    for k in range(2, pic_count + 1):
+        out.append(f"<Picture {k}> provides supplementary outfit, prop and detail references for <Subject 1>.")
+    out.append("<Video 1> is the source reference video supplying motion and camera trajectory, in which the performer "
+               "is replaced by <Subject 1> matching the reference image.")
+    if keep_audio:
+        out.append("<Audio 1> is the original audio track of <Video 1> reused continuously.")
+    out += ["", "summary:",
+            f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] The target video is an "
+            "edited version of <Video 1>. Replace the source performer with <Subject 1> from frame 1 through the final "
+            f"frame; the {env} follow <Video 1>.",
+            "", "retention_analysis:",
+            "<Subject 1> (every shot): fully_preserved - the face, hair, skin, body proportions, outfit and accessories from <Picture 1>.",
+            f"<Video 1> ({env}): fully_preserved - layout, timing and motion trajectory follow <Video 1>."]
+    if keep_audio:
+        out.append("<Audio 1>: fully_copy - the original synchronized audio of <Video 1> is preserved intact.")
+    stage = f"the setting follows {scene}" if scene else "the setting matches <Video 1>"
+    out += ["", "detailed_description:",
+            f"The target video features {style}. <Subject 1> appears from the opening frame onwards, consistent in wide "
+            f"shots and close-ups alike; {stage}."]
+    shots = [x for x in (an.get("shots") or []) if isinstance(x, dict)][:4] or [
+        {"framing": "The same framing as <Video 1>", "camera": "matching camera movement",
+         "action": "performing the action sequence from <Video 1>"}]
+    note = " ".join((note or "").split())
+    for i, sh in enumerate(shots, 1):
+        segs = [str(sh.get("framing") or "").strip(), str(sh.get("camera") or "").strip(),
+                _scrub(str(sh.get("action") or "").strip())]
+        body = ". ".join(x.rstrip(".") for x in segs if x) or "The performance follows <Video 1>"
+        snd = str(sh.get("sound") or "").strip()
+        extra = f" Scene direction: {note.rstrip('.')}." if i == 1 and note else ""
+        out.append(f"[Shot {i}] {body}.{extra}" + (f" {snd}" if snd else ""))
+    if keep_audio:
+        out.append("The synchronized original audio of <Audio 1> continues uninterrupted.")
+    out += ["", "overall_soundscape:",
+            sound or ("The original audio of <Audio 1> and natural room ambience match <Video 1>." if keep_audio
+                      else "Natural physical motion sounds and ambient atmosphere."),
+            "", "non_diegetic_music:", music]
+    return "\n".join(out).strip()
+
+
+def _six_swap(values: dict[str, Any], brief: str, s: dict, pics: list[str], strip: str, chat) -> str:
+    imgs = pics[:7] + ([strip] if strip else [])
+    user = ("Analyze the assets. " + (f"User notes / scene guidance: {brief}" if brief else "No notes."))
+    an = _json_reply(chat(_SIX_SYS.format(n=max(1, len(pics[:7]))), user, imgs))
+    ct = str(an.get("char_type") or values.get("char_type") or "realistic").lower()
+    audio = values.get("audio") or "auto"
+    return compose_six_section(an, max(1, len(pics[:7])), keep_audio=audio in ("auto", "forced"),
+                               char_type=ct if ct in ("realistic", "anime", "cartoon_3d") else "realistic",
+                               turnaround=str(an.get("is_turnaround")).lower() in ("true", "1", "yes"), note=brief)
+
+
+# ---------------- H3-Image still prompts (Studio _build_h3_image_system_prompt + language rule)
+def h3_image_system_prompt(values: dict[str, Any], lang: str = "") -> str:
+    pics = [p for p in (values.get("pics") or []) if p]
+    n = len(pics)
+    tags = ", ".join(f"<Picture {i}>" for i in range(1, n + 1))
+    parts = [
+        "You are an expert still-image prompt engineer for sfumato-ai/tela MiniMax-H3-Image, following MiniMax-H3-Image-PE still-image caption principles.",
+        "Describe ONE finished, visually inspectable still image in fluent, concrete prose rather than meta editing commands.",
+        "For photographs, portraits, or depicted scenes: specify subject identity, explicit camera-relative orientation (front-facing, back-facing, left/right profile, front/rear three-quarter), readable pose and hand-to-object contact, garment fabric weave, environment, directional lighting, optical lens depth, and natural skin or material texture.",
+        "For design or communication artifacts (posters, character cards, product sheets, infographics, UI screens, covers, packaging): organize reading-order layout slots (headline, hero visual, supporting callouts or labels, palette, intentional negative space) with concrete visible content.",
+        "Preserve all requested visible text (Chinese, English, numbers, formulas, punctuation, casing) verbatim inside quotes and state where it sits on the surface.",
+        "Respect exact requested subject count and left/right/depth spatial layout; use positive visual wording (avoid negative tokens such as no, never, or without under CFG=1.0).",
+        "Avoid quality-tag spam such as 'masterpiece, 8k' and avoid writing raw pixel dimensions.",
+    ]
+    if values.get("canvas") or values.get("mask"):
+        parts.append("Submode - still-image masked inpainting: describe the target completed appearance inside the masked "
+                     "area so it blends seamlessly with surrounding perspective, lighting, color grading, and grain.")
+    elif n:
+        parts.append(f"Submode - reference-guided still generation: attached references are {tags}. Cite these exact "
+                     "<Picture N> tags accurately and never invent unattached tags; if a reference is a multi-view "
+                     "turnaround sheet, render only one unified character.")
+    else:
+        parts.append("Submode - text-to-image still generation: expand into a rich completed still-image caption (60-180 "
+                     "words, or longer when detailing posters, infographics, or character sheets).")
+    ratio = str(values.get("ratio") or "").strip()
+    if ratio and ratio.lower() not in ("auto", "custom"):
+        parts.append(f"Compose naturally for a {ratio} canvas without writing pixel dimensions into the caption.")
+    parts.append("Language rule: write the caption in the SAME language as the user's notes (Chinese notes -> fluent "
+                 "Chinese caption; English notes -> fluent English caption) without translating; keep quoted visible "
+                 "text verbatim." + (f" With no notes, write in {lang}." if lang else ""))
+    parts.append("STRICT OUTPUT: Output ONLY ONE plain-text still-image caption: no JSON, no Markdown fences, no "
+                 "explanations, and never video section headers such as integrated_multimodal_description:, "
+                 "overall_soundscape:, non_diegetic_music:, or subject_definitions:.")
+    return " ".join(parts)
+
+
+# ---------------- Dub (--dub: new soundtrack for an untouched video; tela v2v-edit.md example prompts)
+DUB_SYS = (
+    "You write the --prompt for MiniMax-H3 lossless video-to-audio dubbing (tela --dub). The video picture is locked; "
+    "only a new synchronized soundtrack is generated. The attached image is a time-ordered frame grid of the video "
+    "(left to right, top to bottom). Describe ONLY what should be heard, in sync with what is seen: ambient bed, "
+    "physical foley tied to visible actions (footsteps, cloth, impacts, water, wind), and their timing. "
+    "Dialogue ONLY when the user's notes give lines or ask for speech, in this exact format: "
+    "(S1) says: <d>[Chinese] verbatim line</d> (or <d>[English] ...</d>), short lines, never translated. "
+    "Music ONLY when the user asks for music / BGM / score; then name genre, instruments and mood. "
+    "Write 1-4 concise English sentences of plain text: no section headers, no markdown, no visual description "
+    "beyond what anchors a sound, positive wording only.")
 
 
 def remake_system_prompt(values: dict[str, Any]) -> str:
@@ -714,6 +874,9 @@ _IDEO_BASE = (
     "- Be concrete: subject, wardrobe, materials, lighting, lens / medium, composition. 60-140 words.\n"
 )
 _IDEO_TASK = {
+    "inpaint": "Task: masked inpainting of the first image. Describe only what should appear inside the masked area "
+               "(subject, material, pose, lighting that matches the surrounding photo); do not describe or change "
+               "anything outside the mask.",
     "t2i": "Task: text-to-image. Write a vivid single-image description: subject, setting, composition, lighting, "
            "medium or lens, textures; put any visible copy in double quotes with its placement.",
     "edit": "Task: a LOCAL edit of the first image (background is locked pixel-exact afterwards). Start with a direct "
@@ -796,6 +959,26 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
             return _chat_direct(ideogram_system_prompt(values), user, s, pics)
     if mode in ("t2v", "fl", "ref") and _use_h3_skill(mode, values, s):
         return _h3_skill_prompt(mode, values, brief, s)
+    if mode == "img" and _use_h3_skill(mode, values, s):       # official: H3-Image caption rules (Studio)
+        pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:9]
+        lang = {"中文": "Traditional Chinese", "English": "English"}.get(str(s.get("t8_language") or ""), "")
+        sysp = h3_image_system_prompt(values, lang)
+        user = f"Notes: {brief}\nWrite the caption."
+        with _LOCK:
+            out = _local_chat(sysp, user, s, pics) if s.get("t8_source") == "local" else _chat_direct(sysp, user, s, pics)
+        return re.sub(r"(?s)<think>.*?</think>|^```[a-zA-Z]*\s*|\s*```$", "", out).strip()
+    if mode == "dub":
+        strip = _guide_strip({"guide": values.get("dub_video")}, s) if values.get("dub_video") else ""
+        user = f"Notes: {brief}\nWrite the dubbing prompt."
+        try:
+            with _LOCK:
+                imgs = [strip] if strip else []
+                out = _local_chat(DUB_SYS, user, s, imgs) if s.get("t8_source") == "local" \
+                    else _chat_direct(DUB_SYS, user, s, imgs)
+        finally:
+            if strip:
+                Path(strip).unlink(missing_ok=True)
+        return re.sub(r"(?s)<think>.*?</think>|^```[a-zA-Z]*\s*|\s*```$", "", out).strip()
     if mode == "remake" and values.get("variant", "swap") == "swap":
         return _swap_prompt(values, brief, s)
     if mode == "remake":

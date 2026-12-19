@@ -65,6 +65,8 @@ class UpscaleTab(ttk.Frame):
         bf = ttk.Frame(self)
         bf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(10, 0))
         ttk.Button(bf, text=self.t("submit"), command=self.submit, style="Accent.TButton").pack(side="right")
+        from h3panel.widgets import stop_button
+        stop_button(bf, self.app).pack(side="right", padx=(0, 6))
         for var in self.v.values():
             var.trace_add("write", lambda *_: self.refresh())
         self.refresh()

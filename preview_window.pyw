@@ -28,7 +28,8 @@ def _lang() -> dict:
         loc = {}
     base = {"pv_title": "tela preview", "pv_wait": "Waiting for tela preview…", "pv_running": "Rendering",
             "pv_done": "Done", "pv_failed": "Failed", "pv_open": "Open output", "pv_top": "Always on top",
-            "pv_zoom": "Size"}
+            "pv_zoom": "Size", "pv_stop": "Stop", "pv_stop_ask": "Stop the tela job that is running now?",
+            "pv_stopping": "Stopping…", "pv_cancelled": "Stopped"}
     return {k: loc.get(k, v) for k, v in base.items()}
 
 
@@ -57,11 +58,14 @@ class Preview:
         ttk.Label(bar, text=self.t["pv_zoom"]).pack(side="right", padx=(8, 2))
         self.open_btn = ttk.Button(bar, text=self.t["pv_open"], command=self.open_out, state="disabled")
         self.open_btn.pack(side="right", padx=6)
+        self.stop_btn = ttk.Button(bar, text="■ " + self.t["pv_stop"], command=self.stop, state="disabled")
+        self.stop_btn.pack(side="right")
         self.txt = tk.Text(self.root, bg="#0b0f17", fg="#cbd5e1", bd=0, highlightthickness=0, wrap="none",
                            font=("Consolas", 6), state="disabled", cursor="arrow")
         self.txt.pack(fill="both", expand=True)
         self.root.attributes("-topmost", True)
         self.tags: set[str] = set()
+        self.stopping = ""
         self.mtime = 0.0
         self.data: dict = {}
         self.root.after(200, self.poll)
@@ -82,6 +86,9 @@ class Preview:
         state = d.get("state", "")
         self.info.configure(text=f"{self.t.get('pv_' + state, state)} · {d.get('title', '')}" if d else self.t["pv_wait"])
         self.open_btn.configure(state="normal" if state == "done" and d.get("out") else "disabled")
+        if state != "running":
+            self.stopping = ""
+        self.stop_btn.configure(state="normal" if state == "running" and self.stopping != d.get("id") else "disabled")
         try:
             size = max(3, min(14, int(self.zoom.get())))
         except (tk.TclError, ValueError):
@@ -97,6 +104,29 @@ class Preview:
                 self.txt.insert("end", text, tag)
             self.txt.insert("end", "\n")
         self.txt.configure(state="disabled")
+
+    def stop(self) -> None:
+        """Kill the running tela.exe now; stop.json tells the panel to mark the job as stopped."""
+        jid = str(self.data.get("id") or "")
+        if self.data.get("state") != "running":
+            return
+        pid = int(self.data.get("pid") or 0)
+        if pid:                                    # kill tela.exe (and its children) right away
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                               creationflags=0x08000000)
+            else:
+                try:
+                    os.kill(pid, 9)
+                except OSError:
+                    pass
+        try:
+            (FILE.parent / "stop.json").write_text(json.dumps({"id": jid}), encoding="utf-8")
+        except OSError:
+            return
+        self.stopping = jid
+        self.stop_btn.configure(state="disabled")
+        self.info.configure(text=f"{self.t['pv_stopping']} · {self.data.get('title', '')}")
 
     def close(self) -> None:
         """Remember size, position and text size for the next time."""

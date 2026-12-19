@@ -2,6 +2,7 @@
 """Main window: loads every tabs/tab_*.py, owns settings, i18n and the job queue."""
 from __future__ import annotations
 
+import json
 import importlib.util
 import queue as _q
 import tkinter as tk
@@ -102,7 +103,23 @@ class App:
                         self.status(self.t(key, mode=self.t("tab_" + job["mode"]), sec=job.get("elapsed", 0)))
         except _q.Empty:
             pass
+        self._preview_stop()
         self.root.after(150, self._pump)
+
+    def _preview_stop(self) -> None:
+        """Stop button in the live preview window (own process) → data/preview/stop.json → cancel that job."""
+        f = core.PREVIEW_FILE.parent / "stop.json"
+        if not f.is_file():
+            return
+        try:
+            jid = str(json.loads(f.read_text(encoding="utf-8")).get("id") or "")
+        except (OSError, ValueError):
+            jid = ""
+        f.unlink(missing_ok=True)
+        cur = self.queue.current
+        if cur and (not jid or cur["id"] == jid):
+            self.queue.stop_current()             # marks the job cancelled (the window already killed tela.exe)
+            self.status(self.t("pv_stopped"))
 
     def status(self, text: str) -> None:
         self.statusbar.configure(text=text)

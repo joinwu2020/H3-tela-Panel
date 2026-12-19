@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-17
+# H3 Panel 2026-12-19
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -324,6 +324,22 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261219
+- 配合 tela v0.5.24 – v0.5.25：
+  - Spectral Tracing 新增 `speed`（`--spectral speed`：參考圖與引導影片在前幾步也一起縮小，比 `on` 再快約 7–10%）
+  - 設定頁新增 MP4 編碼器 `--video-codec libx264|h264_nvenc|auto` 與編碼速度 `--video-preset`（NVENC 建議 p4），`tela render` 與 `tela serve` 都適用
+  - 設定頁新增 CUDA Graph（`--cuda-graph auto`，預設 auto，與 Tela-H3-Studio 相同）
+  - 「原生 25 步」改用 LiteCa 步數快取（`--step-cache liteca`）
+  - 潛空間放大新增 `refvsr`：TaoMate-RefVSR 2K 放大（`--latent-upscaler <upsampler>:x2`），自動加入 adapter LoRA
+  - Ideogram 分頁新增 `inpaint` 遮罩局部重畫（`--canvas` 原圖＋`--mask` 遮罩＋羽化＋`--denoise`）
+  - Viggle Remake 指令與 Studio 一致（6 步 swap / edit 曲線、`--cuda-graph auto`）
+- 每個生成分頁（含放大）在「加入佇列」旁、以及即時預覽視窗，都有「■ 停止 tela」：直接結束正在跑的 tela.exe，佇列中其他工作照常排隊
+- 提示詞優化：每個分頁用自己專屬的提示詞格式（參考 Tela-H3-Studio）
+  - 文生影片 / 首尾幀 / 參考圖：官方規範加上各路線專屬任務說明（T2VA、I2VA、FL2VA、L2VA、Ref2VA），以及時長節奏、`[Shot N]` 切鏡時間、對白只在有要求時才寫且固定 `(S1) says: <d>[Chinese] …</d>`、配樂沒要求就寫 N/A
+  - 圖片：官方模式改用 H3-Image 靜態圖規範（含 inpaint 子模式，輸出語言跟隨你的筆記）
+  - Viggle 換人「H3 六段式」：視覺模型一次分析角色圖與引導影片，程式組出官方六段式提示詞；引導影片改用依長度抽 6 / 9 / 12 格的時間順序拼圖
+  - Viggle 編輯、Ideogram 各用途沿用專屬格式；配音分頁新增專屬格式（只描述聲音、動作音效與時間點，對白 / 配樂有要求才寫）
 
 ### 20261217
 - 配合 tela v0.5.23：設定新增「Spectral Tracing 加速」（`--spectral on`，約快 1.2–1.3 倍）；遇到分窗、Remake、配音、續接、ControlNet、SelfLift、組合引導 / SLG 或不支援的採樣器時自動略過，並改用 `tela render` 執行
