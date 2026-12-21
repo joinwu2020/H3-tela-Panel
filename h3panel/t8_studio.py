@@ -126,7 +126,7 @@ def run(s: dict, fn: Callable[[dict, dict], Any], dry: bool = False) -> tuple[An
             if not isinstance(val, dict):
                 raise tb.T8Error("t8_bad_extra")
             tb._CUR["_extra_body"] = val
-            tb._install_extra_body()
+        tb._install_extra_body()       # also turns thinking off / raises max_tokens for local servers
         m = mods(s)
         prov = tb._provider(s, m)
         _install_capture()

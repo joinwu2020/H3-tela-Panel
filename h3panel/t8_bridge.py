@@ -174,9 +174,15 @@ def _install_extra_body() -> None:
     def request(self, method, url, *args, **kwargs):
         extra = _CUR.get("_extra_body")
         body = kwargs.get("json")
-        if extra and str(method).upper() == "POST" and isinstance(body, dict) and "messages" in body:
+        if str(method).upper() == "POST" and isinstance(body, dict) and "messages" in body:
             merged = dict(body)
-            for k, v in extra.items():
+            if is_local_url(url):
+                # local llama.cpp (llama_on_demand…): a thinking model (Qwen3/4) otherwise spends the whole budget
+                # in <think> and the node gets "LLM output was interrupted: length"; also give the answer room
+                merged.setdefault("chat_template_kwargs", {"enable_thinking": False})
+                if "max_tokens" not in merged and "max_completion_tokens" not in merged:
+                    merged["max_tokens"] = 16384
+            for k, v in (extra or {}).items():
                 merged[k] = {**merged[k], **v} if isinstance(v, dict) and isinstance(merged.get(k), dict) else v
             kwargs["json"] = merged
         return orig(self, method, url, *args, **kwargs)
@@ -816,6 +822,18 @@ def _h3_skill_prompt(mode: str, values: dict[str, Any], brief: str, s: dict) -> 
 
 
 def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
+    """Enhance through the chosen engine; when the T8 node's LLM call is cut off (finish_reason=length, the old
+    'LLM output was interrupted: length'), redo it once straight through the API with the official rules."""
+    try:
+        return _enhance(mode, values, s)
+    except Exception as e:  # noqa: BLE001
+        cut = type(e).__name__ == "ChatCompletionTruncatedError" or "interrupted: length" in str(e)
+        if not cut or mode not in ("img", "t2v", "fl", "ref") or str(s.get("t8_engine") or "auto") == "official":
+            raise
+        return _enhance(mode, values, dict(s, t8_engine="official"))
+
+
+def _enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     """mode = img / t2v / fl / ref (the H3 Panel tabs). Returns the enhanced prompt text."""
     brief = str(values.get("prompt") or "").strip()
     if not brief:
@@ -870,6 +888,7 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
                 raise T8Error("t8_bad_extra")
             _CUR["_extra_body"] = val
             _install_extra_body()
+        _install_extra_body()
         mods = _boot(s)
         prov = _provider(s, mods)
         lang = s.get("t8_language") or "中文"
