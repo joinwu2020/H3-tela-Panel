@@ -54,7 +54,7 @@ class SettingsTab(ttk.Frame):
         for sec, fields in SECTIONS:
             box = ttk.LabelFrame(body, text=self.t(sec), padding=10)
             box.pack(fill="x", pady=(0, 10))
-            box.columnconfigure(1, weight=1)
+            box.columnconfigure(1, weight=1, minsize=300)
             for r, f in enumerate(fields):
                 self._row(box, r, f)
             if sec == "sec_t8":
@@ -109,7 +109,8 @@ class SettingsTab(ttk.Frame):
             widgets.enable_drop(e, lambda ps, v=var: v.set(ps[0]) if ps else None)
             if typ in ("file", "dir"):
                 ttk.Button(box, text="…", width=3, command=lambda v=var, k=typ: self.browse(v, k)).grid(row=r, column=2, padx=4)
-        ttk.Label(box, text=self.t("s_" + key + "_hint"), foreground="#888").grid(row=r, column=3, sticky="w", padx=6)
+        ttk.Label(box, text=self.t("s_" + key + "_hint"), foreground="#888", wraplength=560,
+                  justify="left").grid(row=r, column=3, sticky="w", padx=6, pady=2)
 
     def fill_gguf(self):
         """GGUF list from <models>/LLM (where the T8 node looks for local models)."""
@@ -158,6 +159,7 @@ class SettingsTab(ttk.Frame):
             s["t8_node_dir"] = t8_bridge.find_node_dir(s)
             self.vars["t8_node_dir"].set(s["t8_node_dir"])
         s.save()
+        self.app.refresh_title()          # tela.exe may have changed → re-read its version
         widgets.INITIAL_DIR["path"] = s.get("input_dir") or ""
         ok = core.load_json(core.SETTINGS_FILE, {}) == dict(s)        # read back: what you see is what will be used
         if ok and self.app.queue.serve.alive() and not self.app.queue.current:

@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261219"
+PANEL_VERSION = "20261221"
 import hashlib
 import json
 import os
@@ -462,8 +462,8 @@ PRESETS: dict[str, list[dict[str, Any]]] = {
         {"id": "remake6"},          # euler / cfg 1 / Viggle knots / --remake on (as Tela-H3-Studio v0.4.8)
     ],
     "img": [
-        {"id": "default"},
-        {"id": "std32", "sampler": "euler", "cfg": 4.5, "steps": 32, "shift": "3/3"},     # stills use 3/3
+        {"id": "img6", "steps": 6},           # H3 Image distilled: 6 steps
+        {"id": "custom"},                     # steps from the 步數 field
     ],
 }
 
@@ -473,7 +473,8 @@ PRESETS: dict[str, list[dict[str, Any]]] = {
 WINDOWS = ["off", "124", "141", "294", "362"]
 MODES: dict[str, dict[str, Any]] = {
     "img": {"image": True, "ckpt_hint": r"h3[-_]?image|image", "fields": [
-        {"key": "pics", "type": "files", "kind": "image", "optional": True},
+        {"key": "pics", "type": "files", "kind": "image", "optional": True, "label": "f_pics_opt"},
+        {"key": "img_steps", "type": "int", "default": 6, "min": 1, "max": 80},
         {"key": "ratio", "type": "combo", "options": IMAGE_RATIOS, "default": "3:4"},
         {"key": "mp", "type": "combo", "options": MP_TIERS, "default": "4"},
         {"key": "count", "type": "int", "default": 1, "min": 1, "max": 20},
@@ -550,8 +551,9 @@ for _k in ("t2v", "fl", "ref"):
 # SelfLift latent upscaler (tela 0.5.20 --latent-upscaler): two-stage sampling, low-res S1 + high-res S2
 for _k in ("t2v", "fl", "ref"):
     MODES[_k]["fields"] += [
-        {"key": "latent_up", "type": "combo", "options": ["off", "3d-conv", "lms", "refvsr"], "default": "off"},
+        {"key": "latent_up", "type": "combo", "options": ["off", "3d-conv", "lms", "refvsr", "refine"], "default": "off"},
         {"key": "latent_scale", "type": "combo", "options": ["x1.5", "x2"], "default": "x2"},
+        {"key": "latent_denoise", "type": "float", "default": 0.35, "min": 0.05, "max": 1.0},
     ]
 # training-free steering vectors (--dial name[:strength])
 for _k in ("img", "t2v", "fl", "ref"):
@@ -590,7 +592,7 @@ PRESETS["dub"] = [dict(p) for p in PRESETS["ref"]]
 IDEO_TASKS = ["t2i", "edit", "outfit", "sheet", "relight", "fusion", "inpaint"]
 MODES["ideo"] = {"ckpt_hint": r"ideogram", "ckpt_only": r"ideogram", "image": True, "ideogram": True, "fields": [
     {"key": "task", "type": "combo", "options": IDEO_TASKS, "default": "t2i"},
-    {"key": "pics", "type": "files", "kind": "image", "optional": True},
+    {"key": "pics", "type": "files", "kind": "image", "optional": True, "label": "f_pics_opt"},
     {"key": "ratio", "type": "combo", "options": ["auto", "1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "2:1", "3:1"],
      "default": "auto"},
     {"key": "ideo_mp", "type": "combo", "options": ["1", "1.5", "2", "4"], "default": "1"},
@@ -892,6 +894,8 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         req["cfg"] = float(preset["cfg"])
     if preset.get("steps"):
         req["steps"] = int(preset["steps"])
+    elif preset["id"] == "custom" and mode == "img":
+        req["steps"] = max(1, int(v.get("img_steps") or 6))
     if preset.get("preset"):
         req["preset"] = preset["preset"]
     opts = []
@@ -906,7 +910,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
     if spec.get("ideogram"):
         task = str(v.get("task") or "t2i")
         pics = list(v.get("pics") or [])
-        if task != "t2i" and not pics:
+        if task not in ("t2i", "sheet") and not pics:      # t2i / character sheet also work from text alone
             raise JobError("err_ideo_refs")
         if task == "inpaint" and not (v.get("ideo_mask") and Path(v["ideo_mask"]).is_file()):
             raise JobError("err_ideo_mask")
@@ -1158,6 +1162,11 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
                 raise JobError("err_slg_cn")
             req["slg"] = slg
     lu = str(v.get("latent_up") or "off")
+    dn = f"{min(1.0, max(0.05, float(v.get('latent_denoise') or 0.35))):g}"
+    if lu == "refine" and not spec.get("remake"):
+        # tela 0.5.26: same-size in-place refine pass (none:denoise=d); also works with windows
+        req["latent_upscaler"] = f"none:denoise={dn}"
+        lu = "off"
     if lu == "refvsr" and not spec.get("remake"):
         # tela 0.5.24 TaoMate-RefVSR: spatial-residual upsampler (auto-detected) + its adapter LoRA, 2K output
         if "window_frames" in req:
@@ -1173,9 +1182,14 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
             profile["no_lora"] = False
         req["latent_upscaler"] = f"{A(f)}:{v.get('latent_scale') or 'x2'}"
         lu = "off"
+    if lu != "off" and not spec.get("remake") and "window_frames" in req:
+        # tela 0.5.26: the S1+S2 split is refused with windows → upscale + :denoise refine instead
+        f = find_latent_upscaler(lu, s)
+        if not f:
+            raise JobError("err_lu_missing_" + ("lms" if lu == "lms" else "3d"))
+        req["latent_upscaler"] = f"{A(f)}:denoise={dn}:{v.get('latent_scale') or 'x2'}"
+        lu = "off"
     if lu != "off" and not spec.get("remake"):
-        if "window_frames" in req:
-            raise JobError("err_lu_window")
         if req.get("extend") and not req["extend"].endswith(":soft"):
             raise JobError("err_ext_lu")              # locked mask-bridge --extend: SelfLift only with :soft
         f = find_latent_upscaler(lu, s)
@@ -1308,6 +1322,14 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     if cg in ("on", "auto"):
         cmd += ["--cuda-graph", cg]
     return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
+
+
+def tela_at_least(exe: str, ver: tuple) -> bool:
+    v = _tela_version(exe)
+    try:
+        return tuple(int(x) for x in v.split(".")) >= ver
+    except ValueError:
+        return False
 
 
 def video_flags(s: "Settings", r: dict | None = None) -> list[str]:
@@ -1511,6 +1533,7 @@ class TelaServe:
         self.s, self.log = s, log
         self.proc: subprocess.Popen | None = None
         self.profile: dict | None = None
+        self.native_idle = False
         self.port = 0
         self.lock = threading.RLock()
         self.last_used = time.time()
@@ -1556,6 +1579,15 @@ class TelaServe:
             exe = tela_exe(self.s)
             cmd = [exe, "serve", *_profile_flags(profile), *video_flags(self.s), "--preview", "off",
                    "--listen", f"127.0.0.1:{self.port}"]
+            # tela 0.5.26: native idle unload frees VRAM and reloads on the next request (no restart)
+            self.native_idle = False
+            try:
+                mins = float(self.s.get("serve_idle_min") or 0)
+            except (TypeError, ValueError):
+                mins = 0
+            if mins > 0 and tela_at_least(exe, (0, 5, 26)):
+                cmd += ["--idle-unload-seconds", str(int(mins * 60))]
+                self.native_idle = True
             # tela 0.5.18+ disables the POST /render endpoint unless asked; older versions do not know the flag
             if self.force_legacy or serve_supports(exe, LEGACY_FLAG):
                 cmd.append(LEGACY_FLAG)
@@ -1837,6 +1869,19 @@ class Queue:
             if self.current and self.current["id"] == jid:
                 self._abort_current()
 
+    def free_vram(self) -> str:
+        """→ locale key of the result."""
+        if self.current:
+            return "vram_busy"
+        if not self.serve.alive():
+            return "vram_nothing"
+        if tela_at_least(tela_exe(self.s), (0, 5, 26)):
+            code, _, _ = self.serve._http("POST", "/free", {}, timeout=60)
+            if 200 <= code < 300:
+                return "vram_freed"
+        self.serve.stop()
+        return "vram_stopped"
+
     def stop_current(self) -> bool:
         """Kill the tela.exe of the running job right now (the queued jobs keep waiting)."""
         with self.cond:
@@ -1888,7 +1933,7 @@ class Queue:
                 mins = float(self.s.get("serve_idle_min") or 0)
             except (TypeError, ValueError):
                 mins = 0
-            if mins > 0 and self.serve.alive() and not self.current and not self.jobs \
+            if mins > 0 and self.serve.alive() and not self.current and not self.jobs and not self.serve.native_idle \
                     and time.time() - self.serve.last_used > mins * 60:
                 self.serve.stop()
                 self.on_event("serve", {"state": "stopped_idle"})

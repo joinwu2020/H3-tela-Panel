@@ -22,7 +22,7 @@ class UpscaleTab(ttk.Frame):
     def __init__(self, master, app):
         super().__init__(master, padding=12)
         self.app, self.t = app, app.t
-        self.columnconfigure(1, weight=1)
+        self.columnconfigure(2, weight=1)       # hints sit next to their field, not at the far right
         st = dict(app.settings.get("upscale_form") or {})
         self.v = {k: tk.StringVar(value=str(st.get(k, d))) for k, d in (
             ("model", "relayvsr"), ("scale", "x2"), ("detail", "1.0"), ("interval", "15"), ("quant", "auto"),
@@ -34,7 +34,7 @@ class UpscaleTab(ttk.Frame):
         ttk.Label(self, text=self.t("up_files")).grid(row=r, column=0, sticky="nw", padx=(0, 8))
         self.files = FileList(self, "upmedia", self.t)
         self.files.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=3)
-        self.rowconfigure(r, weight=1)
+        self.rowconfigure(r, weight=1, minsize=160)
         r += 1
         self.rows = {}
 
@@ -62,11 +62,6 @@ class UpscaleTab(ttk.Frame):
         self.cmd = ttk.Label(self, text="", foreground="#06c", font=("Consolas", 9))
         self.cmd.grid(row=r, column=0, columnspan=3, sticky="w", pady=(8, 0))
         r += 1
-        bf = ttk.Frame(self)
-        bf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        ttk.Button(bf, text=self.t("submit"), command=self.submit, style="Accent.TButton").pack(side="right")
-        from h3panel.widgets import stop_button
-        stop_button(bf, self.app).pack(side="right", padx=(0, 6))
         for var in self.v.values():
             var.trace_add("write", lambda *_: self.refresh())
         self.refresh()
@@ -101,6 +96,9 @@ class UpscaleTab(ttk.Frame):
             self.cmd.configure(text="tela render -i <file> --upscaler " + spec + (" " + " ".join(extra) if extra else ""))
         except ValueError:
             pass
+
+    def show_cmd(self):
+        self.app.show_text(self.t("show_cmd"), self.cmd.cget("text"))
 
     def submit(self):
         files = self.files.get()

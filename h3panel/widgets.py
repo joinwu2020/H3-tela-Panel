@@ -319,6 +319,52 @@ def _initial(kind: str = "") -> dict:
 MODEL_KINDS = {"refmod": "refmods", "cnet": "model_patches", "dial": "dials"}
 
 
+class ScrollFrame(ttk.Frame):
+    """Vertical scroll container for a tab: the content fills the height when it fits (the prompt box can grow)
+    and scrolls when a fold makes it taller than the window. Mouse wheel scrolls unless the pointer is over a
+    widget that scrolls by itself (text, list)."""
+
+    def __init__(self, master, **kw) -> None:
+        super().__init__(master, **kw)
+        self.canvas = tk.Canvas(self, highlightthickness=0, borderwidth=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.canvas.pack(side="left", fill="both", expand=True)
+        self.inner = ttk.Frame(self.canvas)
+        self.win = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", lambda e: self._fit())
+        self.canvas.bind("<Configure>", lambda e: self._fit())
+        self.canvas.bind_all("<MouseWheel>", self._wheel, add="+")
+        self.canvas.bind_all("<Button-4>", self._wheel, add="+")
+        self.canvas.bind_all("<Button-5>", self._wheel, add="+")
+        self._shown = False
+
+    def _fit(self) -> None:
+        cw, ch = self.canvas.winfo_width(), self.canvas.winfo_height()
+        need = self.inner.winfo_reqheight()
+        self.canvas.itemconfigure(self.win, width=cw, height=max(need, ch))
+        self.canvas.configure(scrollregion=(0, 0, cw, max(need, ch)))
+        over = need > ch + 1
+        if over != self._shown:
+            (self.vsb.pack(side="right", fill="y", before=self.canvas) if over else self.vsb.pack_forget())
+            self._shown = over
+        if not over:
+            self.canvas.yview_moveto(0)
+
+    def _wheel(self, e) -> None:
+        if not self._shown or not self.winfo_ismapped():
+            return
+        w = e.widget
+        try:
+            if not str(w).startswith(str(self)) or w.winfo_class() in ("Text", "Listbox", "TCombobox", "Canvas") \
+                    and w is not self.canvas:
+                return
+        except (AttributeError, tk.TclError):
+            return
+        step = -1 if (getattr(e, "num", 0) == 4 or getattr(e, "delta", 0) > 0) else 1
+        self.canvas.yview_scroll(step * 3, "units")
+
+
 def stop_button(master, app) -> ttk.Button:
     """'■ Stop tela' for every tab: kills the running tela.exe at once (queued jobs keep waiting).
     Enabled only while a job runs."""
@@ -390,7 +436,9 @@ class FileList(ttk.Frame):
         self.kind, self.t, self.on_change = kind, t, on_change
         self.paths: list[str] = []
         self.lb = tk.Listbox(self, height=4, activestyle="none", selectmode="extended")
-        self.lb.grid(row=0, column=0, rowspan=4, sticky="nsew")
+        self.lb.grid(row=0, column=0, rowspan=5, sticky="nsew")
+        self.columnconfigure(0, weight=1)
+        self.rowconfigure(4, weight=1)                # spare height goes to the list, buttons stay on top
         for i, (key, fn) in enumerate((("add", self.add), ("remove", self.remove), ("up", lambda: self.move(-1)),
                                        ("down", lambda: self.move(1)))):
             ttk.Button(self, text=t(key), width=6, command=fn).grid(row=i, column=1, sticky="ew", padx=(4, 0))
@@ -402,7 +450,7 @@ class FileList(ttk.Frame):
                 self.extend([p])
                 self.after(1, lambda: quick.set(""))
             quick = model_picker(self, kind, add_one)
-            quick.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+            quick.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(3, 0))
         enable_drop(self.lb, self.extend)
         self._render()
 
@@ -577,6 +625,8 @@ class ModeForm(ttk.Frame):
         parent = parent or self
         key, typ = f["key"], f["type"]
         self._label(row, key, parent)
+        if f.get("label"):                             # e.g. 參考圖（選填）on the text-to-image tabs
+            parent.grid_slaves(row=row, column=0)[0].configure(text=self.t(f["label"]))
         hint_key = f"h_{self.mode}_{key}"
         if hint_key in self.t.base:                    # optional grey hint to the right of the widget
             ttk.Label(parent, text=self.t(hint_key), foreground="#888").grid(row=row, column=1, sticky="e", padx=(0, 4))
@@ -656,7 +706,7 @@ class ModeForm(ttk.Frame):
         opts = [f for f in self.spec["fields"] if not keep(f)]
         for f in mats:
             self._field(r, f)
-            self.rowconfigure(r, weight=1 if f["type"] == "files" else 0, minsize=80 if f["type"] == "files" else 0)
+            self.rowconfigure(r, weight=0)          # the prompt box takes the spare height, lists stay compact
             r += 1
         if opts:
             self.adv_open = tk.BooleanVar(value=bool(self.app.settings.get("fold_open_" + self.mode, False)))
@@ -673,7 +723,7 @@ class ModeForm(ttk.Frame):
         self._label(r, "prompt")
         pf = ttk.Frame(self)
         pf.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=3)
-        self.prompt = tk.Text(pf, height=12, wrap="word", undo=True, font=("Microsoft JhengHei UI", 10))
+        self.prompt = tk.Text(pf, height=5, wrap="word", undo=True, font=("Microsoft JhengHei UI", 10))
         sb = ttk.Scrollbar(pf, command=self.prompt.yview)
         self.prompt.configure(yscrollcommand=sb.set)
         self.prompt.pack(side="left", fill="both", expand=True)
@@ -701,12 +751,7 @@ class ModeForm(ttk.Frame):
         ttk.Spinbox(sf, textvariable=self.seed, from_=-1, to=2**31 - 1, width=14).pack(side="left")
         ttk.Label(sf, text=self.t("seed_hint"), foreground="#888").pack(side="left", padx=6)
         r += 1
-        bf = ttk.Frame(self)
-        bf.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(10, 0))
-        ttk.Button(bf, text=self.t("submit"), command=self.submit, style="Accent.TButton").pack(side="right")
-        stop_button(bf, self.app).pack(side="right", padx=(0, 6))
-        ttk.Button(bf, text=self.t("show_cmd"), command=self.show_cmd).pack(side="right", padx=6)
-        ttk.Button(bf, text=self.t("reset_form"), command=self.reset).pack(side="left")
+        # 加入佇列 / 停止 / 釋放 VRAM / 顯示指令 live in the app's fixed bottom bar (shared by every tab)
         self.refresh_models()
 
     def _summary(self) -> str:

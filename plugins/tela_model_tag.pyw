@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Tela 影片模型標籤工具：讀取同名 .meta.json，把 checkpoint / LoRA 名稱燒到影片左上角。
+"""Tela 影片 / 圖片模型標籤工具：讀取同名 .meta.json，把 checkpoint / LoRA 名稱燒到畫面角落，
+可另外把提示詞加在畫面最上方或最下方（加高畫布，不蓋住原畫面）。
 
 需求：Python 3.9+、ffmpeg / ffprobe（在 PATH，或放在本檔同資料夾）
 執行：python tela_model_tag.py
@@ -21,6 +22,12 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 HERE = Path(__file__).resolve().parent
 SETTINGS_FILE = HERE / "tela_model_tag_settings.json"
 VIDEO_EXTS = {".mp4", ".mov", ".mkv", ".webm"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
+MEDIA_EXTS = VIDEO_EXTS | IMAGE_EXTS
+
+
+def is_image(p: Path) -> bool:
+    return p.suffix.lower() in IMAGE_EXTS
 FONT_CANDIDATES = [
     r"C:\Windows\Fonts\msjhbd.ttc", r"C:\Windows\Fonts\msjh.ttc",
     r"C:\Windows\Fonts\arialbd.ttf", r"C:\Windows\Fonts\arial.ttf",
@@ -91,6 +98,7 @@ def read_meta(video: Path) -> dict:
         "gen_seconds": float(gen) if gen is not None else None,
         "video_seconds": data.get("seconds") or p.get("seconds"),
         "tela_version": str(data.get("tela_version") or "").strip(),
+        "prompt": str(data.get("prompt") or p.get("prompt") or "").strip(),
     }
 
 
@@ -103,6 +111,45 @@ def probe(video: Path) -> tuple[int, int, float]:
     return int(s.get("width", 0)), int(s.get("height", 0)), float((d.get("format") or {}).get("duration", 0) or 0)
 
 
+def char_w(ch: str, size: int) -> float:
+    """Approximate glyph width: CJK / full-width = 1 em, others ≈ 0.56 em."""
+    o = ord(ch)
+    return size * (1.0 if (0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFFEF
+                          or 0x3000 <= o <= 0x303F) else 0.56)
+
+
+def wrap_text(text: str, size: int, max_w: int, font: str = "") -> list[str]:
+    """Wrap prompt text to the picture width (real font metrics when Pillow is installed)."""
+    measure = None
+    try:
+        from PIL import ImageFont
+        if font and Path(font).is_file():
+            f = ImageFont.truetype(font, size)
+            measure = lambda t: f.getlength(t)  # noqa: E731
+    except Exception:  # noqa: BLE001
+        measure = None
+    if measure is None:
+        measure = lambda t: sum(char_w(c, size) for c in t)  # noqa: E731
+    out: list[str] = []
+    for para in str(text).replace("\r", "").split("\n"):
+        line = ""
+        for tok in [t for t in __import__("re").split(r"(\s+|[\u2e80-\u9fff\uac00-\ud7af\uf900-\uffef\u3000-\u303f])", para) if t]:
+            if measure(line + tok) <= max_w or not line:
+                line += tok
+                while measure(line) > max_w and len(line) > 1:      # one very long latin word
+                    cut = len(line) - 1
+                    while cut > 1 and measure(line[:cut]) > max_w:
+                        cut -= 1
+                    out.append(line[:cut])
+                    line = line[cut:]
+            else:
+                out.append(line.rstrip())
+                line = tok.lstrip()
+        if line.strip():
+            out.append(line.rstrip())
+    return out
+
+
 def ff_path(p: str) -> str:
     """Escape a path for use inside an ffmpeg filter option value."""
     return p.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
@@ -111,7 +158,7 @@ def ff_path(p: str) -> str:
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Tela 影片模型標籤")
+        self.title("Tela 影片 / 圖片模型標籤")
         self.geometry("1200x900")
         self.files: list[Path] = []
         self.preview_img = None
@@ -142,10 +189,17 @@ class App(tk.Tk):
         self.v_crf = tk.IntVar(value=16)
         self.v_suffix = tk.StringVar(value="_tag")
         self.v_outdir = tk.StringVar(value="")
+        self.v_prompt_pos = tk.StringVar(value="不加")          # 不加 / 最上方 / 最下方
+        self.v_psize = tk.IntVar(value=22)
+        self.v_pmax = tk.IntVar(value=0)                        # max lines, 0 = all
+        self.v_palpha = tk.DoubleVar(value=0.55)                # prompt box opacity (0 = no box)
+        self.v_pextend = tk.BooleanVar(value=False)             # add canvas instead of drawing over the picture
+        self.dims = (0, 0)
         self._build()
         self.load_settings()
         for v in (self.v_size, self.v_color, self.v_x, self.v_y, self.v_box, self.v_box_alpha, self.v_border, self.v_lh, self.v_pos,
-                  self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_font):
+                  self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_font,
+                  self.v_prompt_pos, self.v_psize, self.v_pmax, self.v_palpha, self.v_pextend):
             v.trace_add("write", lambda *_: self.on_option_change())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
@@ -158,7 +212,7 @@ class App(tk.Tk):
 
         bar = ttk.Frame(left)
         bar.pack(fill="x")
-        ttk.Button(bar, text="加入影片", command=self.add_files).pack(side="left")
+        ttk.Button(bar, text="加入影片 / 圖片", command=self.add_files).pack(side="left")
         ttk.Button(bar, text="加入資料夾", command=self.add_folder).pack(side="left", padx=4)
         ttk.Button(bar, text="移除選取", command=self.remove_selected).pack(side="left")
         ttk.Button(bar, text="清空", command=self.clear_files).pack(side="left", padx=4)
@@ -203,6 +257,18 @@ class App(tk.Tk):
         ttk.Entry(frow, textvariable=self.v_font, width=26).pack(side="left", fill="x", expand=True)
         ttk.Button(frow, text="…", width=3, command=self.pick_font).pack(side="left")
 
+        pf = ttk.LabelFrame(left, text="提示詞（僅圖片；讀 .meta.json 的 prompt）", padding=6)
+        pf.pack(fill="x", pady=(0, 6))
+        prw = ttk.Frame(pf)
+        prw.grid(row=0, column=0, columnspan=2, sticky="w")
+        ttk.Label(prw, text="位置").pack(side="left")
+        for name in ("不加", "最上方", "最下方"):
+            ttk.Radiobutton(prw, text=name, value=name, variable=self.v_prompt_pos).pack(side="left", padx=4)
+        self._scale(pf, "提示詞大小", self.v_psize, 10, 72, 1)
+        self._scale(pf, "最多行數 (0=全部)", self.v_pmax, 0, 30, 2)
+        self._scale(pf, "底框透明度", self.v_palpha, 0.0, 1.0, 3, res=0.05)
+        ttk.Checkbutton(pf, text="加高畫布（不蓋住原圖）", variable=self.v_pextend).grid(row=4, column=0, columnspan=2, sticky="w")
+
         o = ttk.LabelFrame(left, text="輸出", padding=6)
         o.pack(fill="x")
         ttk.Label(o, text="編碼器").grid(row=0, column=0, sticky="w")
@@ -234,7 +300,7 @@ class App(tk.Tk):
         self.time_scale.pack(side="left", fill="x", expand=True, padx=6)
         self.time_lbl = ttk.Label(top, text="1.0s", width=8)
         self.time_lbl.pack(side="left")
-        self.canvas = tk.Label(right, bg="#222", text="加入 Tela 輸出影片（同資料夾需有 .meta.json）", fg="#aaa")
+        self.canvas = tk.Label(right, bg="#222", text="加入 Tela 輸出影片或圖片（同資料夾需有 .meta.json）", fg="#aaa")
         self.canvas.pack(fill="both", expand=True, pady=6)
         self.canvas.bind("<Configure>", lambda e: self.schedule_preview())
 
@@ -264,7 +330,7 @@ class App(tk.Tk):
     def add_paths(self, paths) -> None:
         for p in paths:
             p = Path(p)
-            if p.suffix.lower() in VIDEO_EXTS and p not in self.files and not p.stem.endswith(self.v_suffix.get() or "\0"):
+            if p.suffix.lower() in MEDIA_EXTS and p not in self.files and not p.stem.endswith(self.v_suffix.get() or "\0"):
                 self.files.append(p)
                 self.lst.insert("end", ("✓ " if meta_for(p) else "✗ ") + p.name)
         if self.files and not self.lst.curselection():
@@ -272,7 +338,9 @@ class App(tk.Tk):
             self.load_selected()
 
     def add_files(self) -> None:
-        self.add_paths(filedialog.askopenfilenames(filetypes=[("影片", "*.mp4 *.mov *.mkv *.webm")]))
+        self.add_paths(filedialog.askopenfilenames(filetypes=[("影片 / 圖片", "*.mp4 *.mov *.mkv *.webm *.png *.jpg *.jpeg *.webp"),
+                                                              ("影片", "*.mp4 *.mov *.mkv *.webm"),
+                                                              ("圖片", "*.png *.jpg *.jpeg *.webp")]))
 
     def add_folder(self) -> None:
         d = filedialog.askdirectory()
@@ -310,9 +378,13 @@ class App(tk.Tk):
         if not v:
             return
         try:
-            _, _, dur = probe(v)
+            w, h, dur = probe(v)
         except Exception:
-            dur = 10
+            w, h, dur = 0, 0, 10
+        self.dims = (w, h)
+        if is_image(v):
+            dur = 0.1
+        self.time_scale.configure(state="disabled" if is_image(v) else "normal")
         self.duration = max(dur, 0.1)
         self.time_scale.configure(to=max(dur - 0.05, 0.1))
         self.v_time.set(min(self.v_time.get(), self.duration - 0.05))
@@ -366,12 +438,54 @@ class App(tk.Tk):
             self.v_font.set(f)
 
     # ---------------- filter ----------------
-    def filter_for(self, lines: list[str], tag: str) -> str:
-        """One drawtext per line: line pitch = font size × 行距, independent of the font's own metrics."""
+    def prompt_band(self, video: Path, width: int, tag: str) -> tuple[str, int, bool]:
+        """Extra canvas above / below with the wrapped prompt → (filter, band height, on top)."""
+        where = self.v_prompt_pos.get()
+        prompt = read_meta(video).get("prompt", "") if where != "不加" and is_image(video) else ""
+        if not prompt or width <= 0:
+            return "", 0, False
+        size = int(self.v_psize.get())
+        pitch = max(1, round(size * float(self.v_lh.get())))
+        margin = max(8, size // 2)
+        lines = wrap_text(prompt, size, width - 2 * margin, self.v_font.get().strip())
+        mx = int(self.v_pmax.get())
+        if mx and len(lines) > mx:
+            lines = lines[:mx]
+            lines[-1] = lines[-1][: max(1, len(lines[-1]) - 1)] + "…"
+        band = len(lines) * pitch + 2 * margin
+        band += band % 2                       # even height keeps yuv420p video happy
+        top = where == "最上方"
+        a = float(self.v_palpha.get())
+        if self.v_pextend.get():
+            parts = [f"pad=iw:ih+{band}:0:{band if top else 0}:color=0x111111"]   # extra strip, picture untouched
+        else:
+            parts = [f"drawbox=x=0:y={0 if top else f'ih-{band}'}:w=iw:h={band}:color=black@{a:.2f}:t=fill"] if a > 0 else []
+        common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={margin}"]
+        if self.v_border.get() > 0:
+            common += [f"borderw={max(1, int(self.v_border.get()) - 1)}", "bordercolor=black@0.85"]
+        if self.v_font.get().strip():
+            common.append(f"fontfile='{ff_path(self.v_font.get().strip())}'")
+        y0 = margin if top else f"h-{band}+{margin}"
+        for i, line in enumerate(lines):
+            tf = self.tmpdir / f"prompt_{tag}_{i}.txt"
+            tf.write_text(line, encoding="utf-8")
+            y = f"{y0}+{i * pitch}" if not top else str(margin + i * pitch)
+            parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common, f"y={y}"]))
+        return ",".join(parts), band, top
+
+    def full_filter(self, video: Path, lines: list[str], tag: str, width: int) -> str:
+        band_f, band, top = self.prompt_band(video, width, tag)
+        tag_f = self.filter_for(lines, tag, shift=band if top else 0, bottom_gap=0 if top else band) if lines else ""
+        return ",".join(x for x in (band_f, tag_f) if x) or "null"
+
+    def filter_for(self, lines: list[str], tag: str, shift: int = 0, bottom_gap: int = 0) -> str:
+        """One drawtext per line: line pitch = font size × 行距, independent of the font's own metrics.
+        shift / bottom_gap keep the tag on the picture when a prompt band was added above / below."""
         size = int(self.v_size.get())
         pitch = max(1, round(size * float(self.v_lh.get())))
         pos = self.v_pos.get()
         mx, my, n = int(self.v_x.get()), int(self.v_y.get()), len(lines)
+        my_top, my_bot = my + shift, my + bottom_gap
         x_expr = f"w-text_w-{mx}" if pos.startswith("右") else str(mx)
         common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={x_expr}"]
         if self.v_font.get().strip():
@@ -386,7 +500,7 @@ class App(tk.Tk):
             tf = self.tmpdir / f"text_{tag}_{i}.txt"
             tf.write_text(line, encoding="utf-8")
             parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common,
-                                                 (f"y=h-{my + (n - 1 - i) * pitch + size}" if pos.endswith("下") else f"y={my + i * pitch}")]))
+                                                 (f"y=h-{my_bot + (n - 1 - i) * pitch + size}" if pos.endswith("下") else f"y={my_top + i * pitch}")]))
         return ",".join(parts)
 
     def lines_now(self) -> list[str]:
@@ -405,11 +519,11 @@ class App(tk.Tk):
         if not v:
             return
         lines = self.lines_now()
-        vf = self.filter_for(lines, "preview") if lines else "null"
+        vf = self.full_filter(v, lines, "preview", self.dims[0])
         out = self.tmpdir / "preview.png"
         cw, ch = max(self.canvas.winfo_width() - 4, 200), max(self.canvas.winfo_height() - 4, 150)
         vf += f",scale=w={cw}:h={ch}:force_original_aspect_ratio=decrease"
-        t = float(self.v_time.get())                  # read Tk variables on the Tk thread only
+        t = 0.0 if is_image(v) else float(self.v_time.get())   # read Tk variables on the Tk thread only
         threading.Thread(target=self._preview_worker, args=(v, vf, out, t), daemon=True).start()
 
     def _preview_worker(self, v: Path, vf: str, out: Path, t: float) -> None:
@@ -443,7 +557,11 @@ class App(tk.Tk):
         jobs = []
         for i, v in enumerate(targets):
             lines = manual if manual is not None else self.build_lines(v)
-            vf = self.filter_for(lines, f"exp{i}") if lines else "null"
+            try:
+                width = probe(v)[0]
+            except Exception:  # noqa: BLE001
+                width = 0
+            vf = self.full_filter(v, lines, f"exp{i}", width)
             outdir = Path(outroot) if outroot else v.parent
             jobs.append((v, vf, outdir / f"{v.stem}{suffix}{v.suffix}"))
         threading.Thread(target=self._export_worker, args=(jobs, enc, crf), daemon=True).start()
@@ -455,9 +573,14 @@ class App(tk.Tk):
             out.parent.mkdir(parents=True, exist_ok=True)
             q = ["-crf", str(crf), "-preset", "medium"] if enc.startswith("lib") else \
                 ["-rc", "vbr", "-cq", str(crf), "-b:v", "0", "-preset", "p5"]
-            cmd = [FFMPEG, "-y", "-v", "error", "-i", str(v), "-vf", vf,
-                   "-c:v", enc, *q, "-pix_fmt", "yuv420p", "-c:a", "copy", "-map_metadata", "0",
-                   "-movflags", "+faststart", str(out)]
+            if is_image(v):                    # still: one frame, same format (JPEG/WebP at high quality)
+                ext = out.suffix.lower()
+                qi = ["-q:v", "2"] if ext in (".jpg", ".jpeg") else (["-quality", "95"] if ext == ".webp" else [])
+                cmd = [FFMPEG, "-y", "-v", "error", "-i", str(v), "-vf", vf, "-frames:v", "1", *qi, str(out)]
+            else:
+                cmd = [FFMPEG, "-y", "-v", "error", "-i", str(v), "-vf", vf,
+                       "-c:v", enc, *q, "-pix_fmt", "yuv420p", "-c:a", "copy", "-map_metadata", "0",
+                       "-movflags", "+faststart", str(out)]
             self.call_soon(lambda i=i, v=v: (self.status.configure(text=f"輸出中 {i+1}/{total}：{v.name}", foreground="#06c"),
                                              self.prog.configure(maximum=total, value=i)))
             r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
@@ -482,7 +605,8 @@ class App(tk.Tk):
                 "line_height": self.v_lh, "position": self.v_pos, "box": self.v_box, "box_alpha": self.v_box_alpha,
                 "border": self.v_border, "show_strength": self.v_strength, "show_ckpt": self.v_show_ckpt,
                 "show_lora": self.v_show_lora, "show_seed": self.v_show_seed, "show_time": self.v_show_time,
-                "show_version": self.v_show_ver,
+                "show_version": self.v_show_ver, "prompt_position": self.v_prompt_pos, "prompt_size": self.v_psize,
+                "prompt_max_lines": self.v_pmax, "prompt_box_alpha": self.v_palpha, "prompt_extend": self.v_pextend,
                 "encoder": self.v_encoder,
                 "crf": self.v_crf, "suffix": self.v_suffix, "outdir": self.v_outdir}
 

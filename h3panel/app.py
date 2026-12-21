@@ -6,6 +6,7 @@ import json
 import importlib.util
 import queue as _q
 import tkinter as tk
+import threading
 import traceback
 from pathlib import Path
 from tkinter import messagebox, ttk
@@ -15,6 +16,11 @@ from . import core, widgets
 TABS_DIR = core.ROOT / "tabs"
 
 
+def f_scroll(mod) -> bool:
+    """Tabs with their own scrolling (settings, queue) opt out with SCROLL = False."""
+    return getattr(mod, "SCROLL", Path(getattr(mod, "__file__", "")).stem not in ("tab_settings", "tab_queue"))
+
+
 class App:
     def __init__(self) -> None:
         core.ensure_utf8_console()          # before any tela process starts
@@ -22,6 +28,7 @@ class App:
         self.t = core.I18n(self.settings.get("language") or "zh-TW")
         self.root = widgets.make_root()
         self.root.title(f'{self.t("app_title")}  v{core.PANEL_VERSION}')
+        self.refresh_title()
         widgets.INITIAL_DIR["path"] = self.settings.get("input_dir") or ""
         try:
             widgets.REFMOD_DIR["path"] = str(core.models_dir(self.settings) / "refmods")
@@ -35,12 +42,16 @@ class App:
         self.listeners: list = []
         self.queue = core.Queue(self.settings, lambda kind, job: self.events.put((kind, job)))
 
+        # fixed bottom: status line + one shared action bar (never pushed away by folds or long forms)
+        self.statusbar = ttk.Label(self.root, anchor="w", padding=(8, 3))
+        self.statusbar.pack(side="bottom", fill="x")
+        self._build_actionbar()
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
-        self.statusbar = ttk.Label(self.root, anchor="w", padding=(8, 3))
-        self.statusbar.pack(fill="x")
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: self._actions_state(), add="+")
         self.tabs = []
         self._load_tabs()
+        self._actions_state()
         if not widgets.HAS_DND:
             self.status(self.t("no_dnd"))
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -66,8 +77,13 @@ class App:
                 messagebox.showerror(self.t("app_title"), f"{f.name}\n\n{traceback.format_exc()[-1500:]}")
         for mod in sorted(mods, key=lambda m: getattr(m, "ORDER", 99)):
             frame = ttk.Frame(self.nb)
+            host = frame
+            if f_scroll(mod):                         # long forms scroll; the bottom action bar stays fixed
+                sf = widgets.ScrollFrame(frame)
+                sf.pack(fill="both", expand=True)
+                host = sf.inner
             try:
-                obj = mod.build(frame, self)
+                obj = mod.build(host, self)
             except Exception:  # noqa: BLE001
                 ttk.Label(frame, text=traceback.format_exc(), foreground="red", justify="left").pack(anchor="nw")
                 obj = None
@@ -105,6 +121,69 @@ class App:
             pass
         self._preview_stop()
         self.root.after(150, self._pump)
+
+    def _build_actionbar(self) -> None:
+        bar = ttk.Frame(self.root, padding=(6, 6, 6, 2))
+        bar.pack(side="bottom", fill="x")
+        ttk.Separator(self.root).pack(side="bottom", fill="x")
+        self.act_reset = ttk.Button(bar, text=self.t("reset_form"), command=lambda: self._tab_call("reset"))
+        self.act_reset.pack(side="left")
+        self.act_submit = ttk.Button(bar, text=self.t("submit"), style="Accent.TButton",
+                                     command=lambda: self._tab_call("submit"))
+        self.act_submit.pack(side="right")
+        self.act_stop = widgets.stop_button(bar, self)
+        self.act_stop.pack(side="right", padx=(0, 6))
+        ttk.Button(bar, text=self.t("free_vram"), command=self.free_vram).pack(side="right", padx=(0, 6))
+        self.act_cmd = ttk.Button(bar, text=self.t("show_cmd"), command=lambda: self._tab_call("show_cmd"))
+        self.act_cmd.pack(side="right", padx=(0, 6))
+
+    def current_tab(self):
+        try:
+            return self.tabs[self.nb.index("current")]
+        except (tk.TclError, IndexError, AttributeError):
+            return None
+
+    def _tab_call(self, name: str) -> None:
+        fn = getattr(self.current_tab(), name, None)
+        if callable(fn):
+            fn()
+
+    def _actions_state(self) -> None:
+        tab = self.current_tab()
+        for btn, name in ((self.act_reset, "reset"), (self.act_submit, "submit"), (self.act_cmd, "show_cmd")):
+            btn.configure(state="normal" if callable(getattr(tab, name, None)) else "disabled")
+
+    def free_vram(self) -> None:
+        """Release GPU memory now: tela serve ≥ 0.5.26 → POST /free (process stays, reloads on next job);
+        older tela → stop serve. Refused while a job runs."""
+        def work() -> None:
+            try:
+                key = self.queue.free_vram()
+            except Exception as e:  # noqa: BLE001
+                key = "vram_free_err"
+                self.root.after(0, lambda: self.status(self.t(key) + f" {e}"))
+                return
+            self.root.after(0, lambda: self.status(self.t(key)))
+        threading.Thread(target=work, daemon=True).start()
+
+    def refresh_title(self) -> None:
+        """Title: H3 Panel version + tela version (tela doctor runs in the background, cached per exe)."""
+        base = f'{self.t("app_title")}  v{core.PANEL_VERSION}'
+        self._title_gen = gen = getattr(self, "_title_gen", 0) + 1
+
+        def work() -> None:
+            try:
+                exe = core.tela_exe(self.settings)
+                ver = core._tela_version(exe) if exe else ""
+            except Exception:  # noqa: BLE001
+                ver = ""
+            txt = f"{base}  ·  tela v{ver}" if ver else f"{base}  ·  tela ?"
+            try:
+                self.root.after(0, lambda: gen == self._title_gen and self.root.title(txt))
+            except (RuntimeError, tk.TclError):
+                pass
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _preview_stop(self) -> None:
         """Stop button in the live preview window (own process) → data/preview/stop.json → cancel that job."""

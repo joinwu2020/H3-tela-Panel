@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-19
+# H3 Panel 2026-12-21
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -324,6 +324,22 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261221
+- 「SelfLift 潛空間放大」改名為「二採（SelfLift）」，預設 off（不二採）
+- 介面：加入佇列、停止 tela、釋放 VRAM、查看 tela 指令、重設表單統一放在視窗最下方固定列，所有分頁共用；分頁內容過長（展開生成設定）時改為捲動，底部列與分頁標籤固定不動
+- 「釋放 VRAM」：tela 0.5.26 serve 用 `POST /free` 釋放顯存但保持待命，舊版 tela 則停止 serve
+- 配合 tela v0.5.26：
+  - 潛空間放大新增 `refine`：同尺寸精修（`--latent-upscaler none:denoise=d`），可調精修強度
+  - 多窗口長片也能用 3d-conv / lms 潛空間放大（自動改用 `:denoise` 精修，取代不支援窗口的 S1+S2 分段）
+  - serve 閒置卸載改用 tela 內建 `--idle-unload-seconds`：只釋放顯存，下次請求自動重新載入，不用重啟 serve（舊版 tela 仍由面板停止 serve）
+
+### 20261220
+- 外掛 tela_model_tag：也能處理圖片（png / jpg / webp）；圖片可把 .meta.json 的提示詞放在最上方或最下方（自動換行，文字大小、最多行數、底框透明度可調，可選加高畫布不蓋住原圖）
+- 視窗標題同時顯示 H3 Panel 與 tela 版本（換 tela.exe 存檔後自動更新）
+- 生圖（H3 Image）採樣改為「H3 Image 6 步（預設）」與「自訂步數」，移除標準 32 步
+- 生圖、Ideogram 4.6 的參考圖標示為選填，不放就是文生圖；Ideogram 角色設定表也可純文字生成
+- 介面修正：設定頁欄位被長說明擠掉的問題（說明改為自動換行）；各分頁的參考圖 / RefMod 清單不再留大片空白，多出的高度給提示詞框；放大分頁版面整理
 
 ### 20261219
 - 配合 tela v0.5.24 – v0.5.25：
