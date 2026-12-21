@@ -18,6 +18,9 @@ SECTIONS = [
         ("vae_dec", "combo", ["int8", "fp16", "int8:bf16", "int4"]), ("text_quant", "combo", ["auto", "int8", "w4a8", "w4a16", "nvfp4a8", "bf16"]),
         ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on", "speed"]), ("video_codec", "combo", ["libx264", "h264_nvenc", "auto"]), ("video_preset", "combo", ["", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "veryfast", "medium", "slow"]), ("cuda_graph", "combo", ["off", "auto", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
     ]),
+    ("sec_t8_api", [
+        ("t8_api_base", "text"), ("t8_api_model", "text"), ("t8_api_key", "password"), ("t8_api_extra", "text"),
+    ]),
 ]
 FIELDS = [f for _, fs in SECTIONS for f in fs]
 INTS = ("crf", "serve_idle_min", "tela_port")
@@ -47,6 +50,13 @@ class SettingsTab(ttk.Frame):
             box.columnconfigure(1, weight=1, minsize=300)
             for r, f in enumerate(fields):
                 self._row(box, r, f)
+            if sec == "sec_t8_api":           # LLM for every 優化提示詞 / T8 提示詞 (local models: llama_on_demand)
+                self._profile_row(box)
+                lod = ttk.Frame(box)
+                lod.grid(row=len(fields) + 1, column=0, columnspan=4, sticky="w", pady=(8, 0))
+                ttk.Button(lod, text=self.t("lod_use"), command=self.use_lod).pack(side="left")
+                ttk.Button(lod, text=self.t("lod_open"), command=self.open_lod).pack(side="left", padx=6)
+                ttk.Label(lod, text=self.t("lod_hint"), foreground="#888").pack(side="left", padx=6)
 
         lang = ttk.LabelFrame(body, text=self.t("s_language"), padding=10)
         lang.pack(fill="x")
@@ -98,6 +108,8 @@ class SettingsTab(ttk.Frame):
         for k, var in self.vars.items():
             val = var.get().strip().strip('"')
             s[k] = int(val) if k in INTS and val.isdigit() else val
+        if hasattr(self, "prof"):                       # the API fields belong to the selected set
+            core.api_store(s, self.prof.get(), {k: s.get(k, "") for k in core.API_KEYS})
         lang_changed = s.get("language") != self.lang.get()
         s["language"] = self.lang.get()
         if not s.get("models_dir"):
@@ -110,11 +122,106 @@ class SettingsTab(ttk.Frame):
         if ok and self.app.queue.serve.alive() and not self.app.queue.current:
             self.app.queue.release()          # loaded with old settings: unload, next job starts fresh
         self.msg.configure(text=self.t("applied") if ok else self.t("apply_failed"), foreground="#080" if ok else "#c00")
+        self.app.api_changed()
         for tab in self.app.tabs:
             if hasattr(tab, "refresh_models"):
                 tab.refresh_models(True)
         if lang_changed:
             messagebox.showinfo(self.t("app_title"), self.t("restart_for_language"))
+
+    # ---- API sets
+    def _profile_row(self, box) -> None:
+        f = ttk.Frame(box)
+        f.grid(row=99, column=0, columnspan=4, sticky="ew", pady=(0, 2))
+        box.grid_slaves(row=99)[0].grid_configure(row=0)
+        for w in box.grid_slaves():                       # shift the API fields one row down
+            info = w.grid_info()
+            if w is not f and int(info["row"]) >= 0:
+                w.grid_configure(row=int(info["row"]) + 1)
+        ttk.Label(f, text=self.t("api_profile")).pack(side="left")
+        self.prof = tk.StringVar(value=core.api_active(self.app.settings))
+        self.prof_box = ttk.Combobox(f, textvariable=self.prof, state="readonly", width=22,
+                                     values=[p["name"] for p in core.api_profiles(self.app.settings)])
+        self.prof_box.pack(side="left", padx=6)
+        self.prof_box.bind("<<ComboboxSelected>>", lambda e: self._prof_load(self.prof.get()))
+        ttk.Button(f, text=self.t("api_new"), command=self._prof_new).pack(side="left")
+        ttk.Button(f, text=self.t("api_rename"), command=self._prof_rename).pack(side="left", padx=4)
+        ttk.Button(f, text=self.t("api_delete"), command=self._prof_delete).pack(side="left")
+        ttk.Label(f, text=self.t("api_profile_hint"), foreground="#888").pack(side="left", padx=8)
+
+    def on_api_changed(self) -> None:
+        """Bottom-bar switch: show the newly active set in the fields."""
+        if not hasattr(self, "prof"):
+            return
+        self.prof_box["values"] = self._prof_names()
+        self.prof.set(core.api_active(self.app.settings))
+        for k in core.API_KEYS:
+            self.vars[k].set(self.app.settings.get(k, ""))
+
+    def _prof_load(self, name: str) -> None:
+        s = self.app.settings
+        core.api_use(s, name)
+        for k in core.API_KEYS:
+            self.vars[k].set(s.get(k, ""))
+        s.save()
+        self.app.api_changed()
+
+    def _prof_names(self) -> list[str]:
+        return [p["name"] for p in core.api_profiles(self.app.settings)]
+
+    def _prof_new(self) -> None:
+        from tkinter import simpledialog
+        name = (simpledialog.askstring(self.t("api_new"), self.t("api_name_ask"), parent=self) or "").strip()
+        if not name or name in self._prof_names():
+            return
+        core.api_store(self.app.settings, name, {k: self.vars[k].get() for k in core.API_KEYS})
+        self.app.settings.save()
+        self.prof_box["values"] = self._prof_names()
+        self.prof.set(name)
+        self.app.api_changed()
+
+    def _prof_rename(self) -> None:
+        from tkinter import simpledialog
+        old = self.prof.get()
+        name = (simpledialog.askstring(self.t("api_rename"), self.t("api_name_ask"), initialvalue=old, parent=self) or "").strip()
+        if not name or name == old or name in self._prof_names():
+            return
+        s = self.app.settings
+        for p in core.api_profiles(s):
+            if p["name"] == old:
+                p["name"] = name
+        s["api_active"] = name
+        s.save()
+        self.prof_box["values"] = self._prof_names()
+        self.prof.set(name)
+        self.app.api_changed()
+
+    def _prof_delete(self) -> None:
+        s = self.app.settings
+        names = self._prof_names()
+        if len(names) <= 1 or not messagebox.askyesno(self.t("api_delete"), self.t("api_delete_ask", name=self.prof.get()),
+                                                      parent=self):
+            return
+        s["api_profiles"] = [p for p in core.api_profiles(s) if p["name"] != self.prof.get()]
+        self.prof_box["values"] = self._prof_names()
+        self.prof.set(self._prof_names()[0])
+        self._prof_load(self.prof.get())
+
+    def use_lod(self):
+        """Point prompt enhancement at the llama_on_demand plugin (OpenAI API, local GGUF on demand)."""
+        from h3panel import t8_bridge
+        cfg = t8_bridge.lod_config()
+        self.vars["t8_api_base"].set(t8_bridge.lod_base(cfg) + "/v1")
+        self.vars["t8_api_model"].set(cfg.get("default_model") or "")
+        self.vars["t8_api_key"].set(cfg.get("api_key") or "")
+        self.apply()
+
+    def open_lod(self):
+        import webbrowser
+        from h3panel import t8_bridge
+        port = t8_bridge.lod_config().get("listen_port", 1235)
+        t8_bridge.lod_ensure(t8_bridge.lod_base() + "/v1", wait=8)
+        webbrowser.open(f"http://127.0.0.1:{port}/")      # settings page is local-only
 
     def check(self):
         s = self.app.settings

@@ -789,7 +789,11 @@ def ideogram_system_prompt(values: dict[str, Any]) -> str:
 
 def _use_h3_skill(mode: str, values: dict[str, Any], s: dict) -> bool:
     """official = always the MiniMax-H3 guide; t8 = always the T8 node; auto = official when the clip uses windows."""
-    return str(s.get("t8_engine") or "auto") == "official"     # auto / t8 → T8 node (auto writes long clips per window)
+    eng = str(s.get("t8_engine") or "auto")
+    if eng == "official":
+        return True
+    # auto without a T8 node installed → plain API with the official MiniMax-H3 rules (T8 is optional)
+    return eng == "auto" and not find_node_dir(s)
 
 
 def _h3_skill_prompt(mode: str, values: dict[str, Any], brief: str, s: dict) -> str:

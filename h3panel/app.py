@@ -128,6 +128,12 @@ class App:
         ttk.Separator(self.root).pack(side="bottom", fill="x")
         self.act_reset = ttk.Button(bar, text=self.t("reset_form"), command=lambda: self._tab_call("reset"))
         self.act_reset.pack(side="left")
+        ttk.Label(bar, text="　" + self.t("api_profile")).pack(side="left")
+        self.api_var = tk.StringVar(value=core.api_active(self.settings))
+        self.api_box = ttk.Combobox(bar, textvariable=self.api_var, state="readonly", width=18,
+                                    values=[p["name"] for p in core.api_profiles(self.settings)])
+        self.api_box.pack(side="left", padx=4)
+        self.api_box.bind("<<ComboboxSelected>>", lambda e: self.switch_api(self.api_var.get()))
         self.act_submit = ttk.Button(bar, text=self.t("submit"), style="Accent.TButton",
                                      command=lambda: self._tab_call("submit"))
         self.act_submit.pack(side="right")
@@ -136,6 +142,20 @@ class App:
         ttk.Button(bar, text=self.t("free_vram"), command=self.free_vram).pack(side="right", padx=(0, 6))
         self.act_cmd = ttk.Button(bar, text=self.t("show_cmd"), command=lambda: self._tab_call("show_cmd"))
         self.act_cmd.pack(side="right", padx=(0, 6))
+
+    def switch_api(self, name: str) -> None:
+        core.api_use(self.settings, name)
+        self.settings.save()
+        self.api_changed()
+        self.status(self.t("api_switched", name=name, url=self.settings.get("t8_api_base") or "-"))
+
+    def api_changed(self) -> None:
+        """API sets changed (Settings page or the bottom switcher): refresh every place that shows them."""
+        self.api_box["values"] = [p["name"] for p in core.api_profiles(self.settings)]
+        self.api_var.set(core.api_active(self.settings))
+        for tab in self.tabs:
+            if hasattr(tab, "on_api_changed"):
+                tab.on_api_changed()
 
     def current_tab(self):
         try:
@@ -160,8 +180,8 @@ class App:
             try:
                 key = self.queue.free_vram()
             except Exception as e:  # noqa: BLE001
-                key = "vram_free_err"
-                self.root.after(0, lambda: self.status(self.t(key) + f" {e}"))
+                err = f"{self.t('vram_free_err')} {e}"
+                self.root.after(0, lambda: self.status(err))
                 return
             self.root.after(0, lambda: self.status(self.t(key)))
         threading.Thread(target=work, daemon=True).start()

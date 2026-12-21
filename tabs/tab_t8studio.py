@@ -32,10 +32,10 @@ def _h3_fields(m):
         ("task", "生成類型", "combo", tasks, next((t for t in tasks if str(t).startswith("T2VA")), tasks[0])),
         ("first", "首幀", "image", None, False),
         ("last", "尾幀", "image", None, False),
-        ("pics", "參考圖（最多 9 張，依序 Picture 1…）", "images", None, False),
+        ("pics", "參考圖（≤ 9 張）", "images", None, False),
         ("duration", "目標時長（秒）", "int", st.default(df, "duration_seconds", fallback=5), False),
-        ("long", "tela 長片分段（超過一窗時逐窗生成，用 || 接起來）", "check", False, False),
-        ("window", "分窗幀數 --window-frames", "combo", ["362", "294", "141", "124"], "362"),
+        ("long", "長片 || 分段", "check", False, False),
+        ("window", "分窗幀數", "combo", ["362", "294", "141", "124"], "362"),
         ("shots", "鏡頭數量", "combo", st.opt(h3, "SHOT_COUNT_OPTIONS", ["AUTO"]), None),
         ("rewrite", "改寫模式", "combo", st.opt(h3, "REWRITE_MODES", ["strict", "balanced", "creative"]),
          st.default(df, "rewrite_mode", fallback="balanced")),
@@ -47,10 +47,10 @@ def _h3_fields(m):
         ("creation", "動作編排", "combo", st.opt(h3, "CREATION_OPTIONS", ["原有编排 / Original"]), True),
         ("profile", "H3 核心 Skill 協議", "combo", st.opt(h3, "OFFICIAL_SKILL_PROFILES", ["现有兼容"]), True),
         ("pmode", "提示詞模式", "combo", st.opt(h3, "PROMPT_MODES", ["官方增强", "参考模板融合"]), True),
-        ("ref_template", "參考模板（参考模板融合 時必填）", "multi", 2, True),
-        ("ref_ctx", "參考素材補充（例：<Picture 1>=人物）", "multi", 2, True),
+        ("ref_template", "參考模板", "multi", 2, True),
+        ("ref_ctx", "參考素材補充", "multi", 2, True),
         ("constraints", "硬性要求", "multi", 2, True),
-        ("vurls", "參考影片公開 URL（每行一個）", "multi", 2, True),
+        ("vurls", "參考影片 URL", "multi", 2, True),
         ("seed", "seed", "int", 0, True),
     ]
     if styles:
@@ -106,12 +106,12 @@ def _h3i_fields(m):
     return [
         ("prompt", "創作 / 編輯需求", "multi", 4, False, None),
         ("task", "任務", "combo", list(c.TASKS), False, list(c.TASKS)[0]),
-        ("ratio", "畫幅比例（文生圖用官方比例）", "combo", ["auto", *c.T2I_RATIOS], False, "auto"),
-        ("pics", "參考圖（只在圖像編輯使用，最多 16 張）", "images", None, False, None),
-        ("custom_ratio", "自訂比例 W:H（填了覆蓋上面）", "text", "", True, ""),
+        ("ratio", "畫幅比例", "combo", ["auto", *c.T2I_RATIOS], False, "auto"),
+        ("pics", "參考圖（編輯用，≤ 16）", "images", None, False, None),
+        ("custom_ratio", "自訂比例 W:H", "text", "", True, ""),
         ("width", "寬（0 = 不用）", "int", 0, True, 0),
         ("height", "高（0 = 不用）", "int", 0, True, 0),
-        ("words", "目標英文詞數（0 = 官方自動）", "int", 0, True, 0),
+        ("words", "目標詞數（0 自動）", "int", 0, True, 0),
         ("locked", "逐字鎖定畫面文案", "multi", 2, True, None),
         ("corr", "最多追加糾正次數", "combo", ["1", "0"], True, "1"),
         ("seed", "seed", "int", 0, True, 0),
@@ -153,8 +153,10 @@ class NodePage(ttk.Frame):
         pw = ttk.PanedWindow(self, orient="horizontal")
         pw.pack(fill="both", expand=True)
         left, right = ttk.Frame(pw), ttk.Frame(pw)
-        pw.add(left, weight=3)
-        pw.add(right, weight=4)
+        pw.add(left, weight=1)
+        pw.add(right, weight=1)
+        self._pw = pw
+        pw.bind("<Configure>", self._sash_once, add="+")
         from h3panel.widgets import ScrollFrame
         sf = ScrollFrame(left)
         sf.pack(fill="both", expand=True)
@@ -162,13 +164,20 @@ class NodePage(ttk.Frame):
         self.form.columnconfigure(1, weight=1)
         bar = ttk.Frame(left, padding=(0, 6, 0, 0))
         bar.pack(fill="x")
-        self.run_btn = ttk.Button(bar, text="▶ 運行提示詞優化", style="Accent.TButton", command=lambda: self.go(False))
+        self.run_btn = ttk.Button(bar, text="▶ 運行優化", style="Accent.TButton", command=lambda: self.go(False))
         self.run_btn.pack(side="left")
-        ttk.Button(bar, text="👁 預覽完整請求（不送出）", command=lambda: self.go(True)).pack(side="left", padx=6)
-        self.msg = ttk.Label(bar, text="", foreground="#666")
-        self.msg.pack(side="left", padx=6)
+        ttk.Button(bar, text="👁 預覽請求（不送出）", command=lambda: self.go(True)).pack(side="left", padx=6)
+        self.msg = ttk.Label(left, text="", foreground="#666", wraplength=420, justify="left")
+        self.msg.pack(fill="x", pady=(2, 0))
         self._outputs(right)
         self._build_form()
+
+    def _sash_once(self, e) -> None:
+        """Start the form at about 45 % of the width (once); the user can drag the divider afterwards."""
+        if getattr(self, "_sashed", False) or e.width < 200:
+            return
+        self._sashed = True
+        self._pw.after_idle(lambda: self._pw.sashpos(0, max(430, int(e.width * 0.45))))
 
     # ---- outputs
     def _outputs(self, parent) -> None:
@@ -246,7 +255,8 @@ class NodePage(ttk.Frame):
             else:
                 row = r
                 r += 1
-            ttk.Label(parent, text=lab).grid(row=row, column=0, sticky="nw", padx=(0, 8), pady=3)
+            ttk.Label(parent, text=lab, wraplength=150, justify="left").grid(row=row, column=0, sticky="nw",
+                                                                             padx=(0, 8), pady=3)
             val = saved.get(key, d)
             if typ in ("combo", "template"):
                 var = tk.StringVar(value=val if val in o else (d if d in o else (o[0] if o else "")))
@@ -255,7 +265,7 @@ class NodePage(ttk.Frame):
                 self.vars[key] = var
                 if typ == "template":
                     cb.bind("<<ComboboxSelected>>", lambda e: self._tpl_info(), add="+")
-                    self.tpl_info = ttk.Label(parent, text="", foreground="#666", wraplength=520, justify="left")
+                    self.tpl_info = ttk.Label(parent, text="", foreground="#666", wraplength=380, justify="left")
                     row2 = row + 1 if not is_adv else ar
                     self.tpl_info.grid(row=row2, column=1, sticky="w")
                     ub = ttk.Frame(parent)
@@ -369,8 +379,7 @@ class NodePage(ttk.Frame):
 
 T8_FIELDS = [   # (key, type, options) — labels / hints come from the locale (s_<key>, s_<key>_hint)
     ("t8_node_dir", "dir", None), ("t8_engine", "combo", ["auto", "official", "t8"]),
-    ("t8_api_base", "text", None), ("t8_api_model", "text", None), ("t8_api_key", "password", None),
-    ("t8_api_extra", "text", None), ("t8_language", "combo", ["中文", "English"]),
+    ("t8_language", "combo", ["中文", "English"]),
     ("t8_rewrite", "combo", ["strict", "balanced", "creative"]),
 ]
 
@@ -379,7 +388,7 @@ class T8Settings(ttk.Frame):
     """T8 node folder + OpenAI-compatible API (llama_on_demand for local GGUF). Used by every 優化提示詞 button."""
 
     def __init__(self, master, app, on_saved) -> None:
-        super().__init__(master, padding=12)
+        super().__init__(master, padding=(10, 6))
         self.app, self.t, self.on_saved = app, app.t, on_saved
         self.vars: dict[str, tk.StringVar] = {}
         self.columnconfigure(1, weight=1, minsize=320)
@@ -402,13 +411,9 @@ class T8Settings(ttk.Frame):
         bar = ttk.Frame(self)
         bar.grid(row=r + 1, column=0, columnspan=4, sticky="w", pady=(10, 0))
         ttk.Button(bar, text=self.t("apply"), style="Accent.TButton", command=self.apply).pack(side="left")
-        ttk.Button(bar, text=self.t("lod_use"), command=self.use_lod).pack(side="left", padx=6)
-        ttk.Button(bar, text=self.t("lod_open"), command=self.open_lod).pack(side="left")
         ttk.Button(bar, text=self.t("t8_test"), command=self.test).pack(side="left", padx=6)
         self.msg = ttk.Label(bar, text="")
         self.msg.pack(side="left", padx=6)
-        ttk.Label(self, text=self.t("lod_hint"), foreground="#888").grid(row=r + 2, column=0, columnspan=4,
-                                                                         sticky="w", pady=(6, 0))
 
     def apply(self) -> None:
         s = self.app.settings
@@ -465,14 +470,39 @@ class T8StudioTab(ttk.Frame):
         self.t = app.t
         top = ttk.Frame(self, padding=(4, 4))
         top.pack(fill="x")
+        self.cfg_btn = ttk.Button(top, style="Toolbutton", command=self._toggle_cfg)
+        self.cfg_btn.pack(side="left")
         self.info = ttk.Label(top, text="", foreground="#666")
-        self.info.pack(side="left")
-        ttk.Button(top, text="↻ 重新載入節點表單", command=self.rebuild).pack(side="right")
-        self.settings_page = None
+        self.info.pack(side="left", padx=8)
+        ttk.Button(top, text="↻ 重新載入", command=self.rebuild).pack(side="right")
+        ttk.Button(top, text="API 設定…", command=self.goto_settings).pack(side="right", padx=6)
+        self.settings_page = T8Settings(self, self.app, self.rebuild)
+        self.cfg_open = tk.BooleanVar(value=not self.app.settings.get("t8_node_dir"))
         self.nb = ttk.Notebook(self)
         self.nb.pack(fill="both", expand=True)
+        self._toggle_cfg(init=True)
         self.built = False
         self.bind("<Map>", lambda e: self._lazy(), add="+")
+
+    def _toggle_cfg(self, init: bool = False) -> None:
+        if not init:
+            self.cfg_open.set(not self.cfg_open.get())
+        if self.cfg_open.get():
+            self.settings_page.pack(fill="x", before=self.nb)
+        else:
+            self.settings_page.pack_forget()
+        self.cfg_btn.configure(text=("▾ " if self.cfg_open.get() else "▸ ") + self.t("sec_t8"))
+
+    def on_api_changed(self) -> None:
+        s = self.app.settings
+        from h3panel import core
+        self.info.configure(text=f"API：{core.api_active(s)}　{s.get('t8_api_base') or '-'}　"
+                                 f"模型：{s.get('t8_api_model') or 'AUTO'}　（切換：視窗最下方）")
+
+    def goto_settings(self) -> None:
+        for i, tab in enumerate(self.app.tabs):
+            if type(tab).__name__ == "SettingsTab":
+                self.app.nb.select(i)
 
     def _lazy(self) -> None:
         if not self.built:
@@ -481,17 +511,9 @@ class T8StudioTab(ttk.Frame):
 
     def rebuild(self) -> None:
         for t in self.nb.tabs():
-            if self.settings_page is None or str(self.settings_page) != t:
-                self.nametowidget(t).destroy()
-            else:
-                self.nb.forget(t)
-        if self.settings_page is None:
-            self.settings_page = T8Settings(self.nb, self.app, self.rebuild)
-        self.nb.add(self.settings_page, text="⚙ T8 設定")
+            self.nametowidget(t).destroy()
         s = dict(self.app.settings)
-        api = str(s.get("t8_api_base") or "").strip() or "（未設定，請到設定頁填 API 網址）"
-        self.info.configure(text=f"LLM API：{api}　模型：{s.get('t8_api_model') or 'AUTO'}　"
-                                 "· 本地模型請用 llama_on_demand 外掛（⚙ T8 設定）")
+        self.on_api_changed()
         try:
             st.mods(s)
         except Exception as e:  # noqa: BLE001
@@ -499,13 +521,13 @@ class T8StudioTab(ttk.Frame):
             ttk.Label(msg, text=(self.t(str(e)) if str(e).startswith("t8_") else str(e)), foreground="#c00",
                       wraplength=900, justify="left").pack(anchor="nw", padx=12, pady=12)
             self.nb.add(msg, text="T8 節點")
-            self.nb.select(self.settings_page)
+            self.cfg_open.set(False)
+            self._toggle_cfg()
             return
         for node in NODES:
             if node[1] != "nodes" and st.load(node[1]) is None:
                 continue                                    # this node version has no such sub-node
             self.nb.add(NodePage(self.nb, self.app, node), text=node[0])
-        self.nb.select(1)
 
 
 def build(parent, app):

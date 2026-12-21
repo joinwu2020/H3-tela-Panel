@@ -132,7 +132,7 @@
   "lora_hint": "依序串接；強度不限（可負值）；auto = 自動選模式（INT4/NVFP4 主模型用 branch）",
   "err_lora_strength": "LoRA 強度要是數字",
   "sec_tela": "tela 與檔案",
-  "sec_t8": "提示詞優化（T8 節點）",
+  "sec_t8": "T8 節點設定",
   "s_input_dir": "素材資料夾",
   "s_input_dir_hint": "選檔時預設開啟這裡；檔案原地使用，不會複製",
   "s_t8_node_dir": "T8 節點資料夾",
@@ -406,7 +406,7 @@
   "err_pih3_lora": "pi-H3 DWD 不能再掛其他 LoRA，請清空 LoRA 清單",
   "err_cn_stepcache": "ControlNet 不能和 TeaCache（原生 25 步）一起用",
   "s_t8_engine": "影片提示詞增強方式",
-  "s_t8_engine_hint": "auto＝T8 節點；長片分窗時逐窗各寫一段再用 || 接起來（與 T8 Prompt Studio 相同）｜official＝MiniMax-H3 官方寫法一次寫完所有段落｜t8＝T8 節點一次寫完、不分段",
+  "s_t8_engine_hint": "auto＝有 T8 節點就用 T8（長片逐窗）、沒有就直接用 API＋官方寫法｜official＝一律直接 API＋MiniMax-H3 官方寫法｜t8＝一律 T8 節點",
   "ckpt_follow_preset": "已依採樣預設切換檢查點：{name}",
   "ckpt_preset_missing": "找不到這個採樣預設建議的檢查點，沿用目前的",
   "t8_empty_detail": "模型回傳空白內容。常見原因：思考型模型（Qwen3/4 thinking）把 token 都用在思考、輸出被截斷（finish_reason=length），或 context 太小。已預設關閉思考模式；若仍發生，請把 llama-server 的 -c 調到 32768 以上，或在「額外參數 JSON」加大 max_tokens。詳細：",
@@ -466,5 +466,14 @@
   "tab_t8studio": "T8 提示詞",
   "t8_bad_url": "API 網址要以 http:// 或 https:// 開頭",
   "t8_need_key": "外部 API（GPT / Gemini / Claude…）需要填 API Key；本機 127.0.0.1 / 區網服務可留空",
-  "t8_need_model": "外部 API 需要填模型名稱（例：gpt-5-mini、gemini-2.5-flash、claude-sonnet-4-5）"
+  "t8_need_model": "外部 API 需要填模型名稱（例：gpt-5-mini、gemini-2.5-flash、claude-sonnet-4-5）",
+  "sec_t8_api": "提示詞優化 API（所有分頁的「優化提示詞」與 T8 提示詞共用）",
+  "api_profile": "API 組合",
+  "api_new": "新增",
+  "api_rename": "改名",
+  "api_delete": "刪除",
+  "api_name_ask": "API 組合名稱（例：本機 llama、GPT、Gemini、Claude）",
+  "api_delete_ask": "刪除 API 組合「{name}」？",
+  "api_profile_hint": "可存多組，視窗最下方隨時切換；下方欄位編輯的是目前這組，按「套用」儲存",
+  "api_switched": "已切換 API：{name}（{url}）"
 }

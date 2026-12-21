@@ -1319,6 +1319,46 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
 
 
+API_KEYS = ("t8_api_base", "t8_api_model", "t8_api_key", "t8_api_extra")
+
+
+def api_profiles(s: "Settings") -> list[dict]:
+    """Named LLM API sets (local llama_on_demand, GPT, Gemini, Claude…). Migrates the single old set once."""
+    profs = [p for p in (s.get("api_profiles") or []) if isinstance(p, dict) and p.get("name")]
+    if not profs:
+        profs = [{"name": "預設", **{k: s.get(k, "") or "" for k in API_KEYS}}]
+        s["api_profiles"] = profs
+        s["api_active"] = "預設"
+    return profs
+
+
+def api_active(s: "Settings") -> str:
+    names = [p["name"] for p in api_profiles(s)]
+    return s.get("api_active") if s.get("api_active") in names else names[0]
+
+
+def api_use(s: "Settings", name: str) -> None:
+    """Switch the active API set: its values go into t8_api_* (read by every 優化提示詞 / T8 call)."""
+    p = next((p for p in api_profiles(s) if p["name"] == name), None)
+    if p is None:
+        return
+    s["api_active"] = name
+    for k in API_KEYS:
+        s[k] = p.get(k, "") or ""
+
+
+def api_store(s: "Settings", name: str, values: dict) -> None:
+    """Save values into the named set (created when new) and make it active."""
+    profs = api_profiles(s)
+    p = next((p for p in profs if p["name"] == name), None)
+    if p is None:
+        p = {"name": name}
+        profs.append(p)
+    p.update({k: str(values.get(k, "") or "").strip() for k in API_KEYS})
+    s["api_profiles"] = profs
+    api_use(s, name)
+
+
 def tela_at_least(exe: str, ver: tuple) -> bool:
     v = _tela_version(exe)
     try:
