@@ -108,15 +108,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "video_preset": "",        # --video-preset (p1..p7 for NVENC, ultrafast..placebo for x264); empty = tela default
     "cuda_graph": "auto",      # --cuda-graph off | auto | on (render)         # tela 0.5.23 Spectral Tracing (--spectral on): ~1.2-1.3x faster, auto-skipped when incompatible   # --spark-reblock-reuse: auto = off for ≤ 4-step windowed runs (tela docs), else tela default
     "t8_node_dir": "",         # T8 prompt-enhancer node folder (empty = ComfyUI/custom_nodes/…)
-    "t8_source": "api",        # api | local
     "t8_api_base": "",
     "t8_api_model": "",
     "t8_api_key": "",
-    "t8_llama_server": "",
-    "t8_local_model": "",
-    "t8_local_mmproj": "",
     "t8_api_extra": "",        # JSON merged into every API request, e.g. Qwen4 no-thinking
-    "t8_llama_args": "",       # extra llama-server args for local mode, e.g. Qwen4-35B-A3B
     "t8_language": "中文",
     "t8_rewrite": "balanced",
     "geometry": "",

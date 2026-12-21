@@ -1,9 +1,6 @@
 # -*- coding: utf-8 -*-
 """Settings. 套用 writes data/settings.json at once; every job builds a fresh tela command, so the next job uses it."""
-import subprocess
-import threading
 import tkinter as tk
-from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from h3panel import core, widgets
@@ -21,12 +18,6 @@ SECTIONS = [
         ("vae_dec", "combo", ["int8", "fp16", "int8:bf16", "int4"]), ("text_quant", "combo", ["auto", "int8", "w4a8", "w4a16", "nvfp4a8", "bf16"]),
         ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on", "speed"]), ("video_codec", "combo", ["libx264", "h264_nvenc", "auto"]), ("video_preset", "combo", ["", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "veryfast", "medium", "slow"]), ("cuda_graph", "combo", ["off", "auto", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
     ]),
-    ("sec_t8", [
-        ("t8_node_dir", "dir"), ("t8_source", "combo", ["api", "local"]), ("t8_engine", "combo", ["auto", "official", "t8"]),
-        ("t8_api_base", "text"), ("t8_api_model", "text"), ("t8_api_key", "password"), ("t8_api_extra", "text"),
-        ("t8_llama_server", "file"), ("t8_local_model", "gguf"), ("t8_local_mmproj", "gguf"), ("t8_llama_args", "text"),
-        ("t8_language", "combo", ["中文", "English"]), ("t8_rewrite", "combo", ["strict", "balanced", "creative"]),
-    ]),
 ]
 FIELDS = [f for _, fs in SECTIONS for f in fs]
 INTS = ("crf", "serve_idle_min", "tela_port")
@@ -37,7 +28,6 @@ class SettingsTab(ttk.Frame):
         super().__init__(master)
         self.app, self.t = app, app.t
         self.vars: dict[str, tk.StringVar] = {}
-        self.gguf_boxes: list[ttk.Combobox] = []
         # scrollable body
         canvas = tk.Canvas(self, highlightthickness=0)
         sb = ttk.Scrollbar(self, orient="vertical", command=canvas.yview)
@@ -57,14 +47,6 @@ class SettingsTab(ttk.Frame):
             box.columnconfigure(1, weight=1, minsize=300)
             for r, f in enumerate(fields):
                 self._row(box, r, f)
-            if sec == "sec_t8":
-                ttk.Label(box, text=self.t("t8_note"), foreground="#666", wraplength=900, justify="left").grid(
-                    row=len(fields), column=0, columnspan=4, sticky="w", pady=(6, 0))
-                lod = ttk.Frame(box)
-                lod.grid(row=len(fields) + 1, column=0, columnspan=4, sticky="w", pady=(8, 0))
-                ttk.Button(lod, text=self.t("lod_use"), command=self.use_lod).pack(side="left")
-                ttk.Button(lod, text=self.t("lod_open"), command=self.open_lod).pack(side="left", padx=6)
-                ttk.Label(lod, text=self.t("lod_hint"), foreground="#888").pack(side="left", padx=6)
 
         lang = ttk.LabelFrame(body, text=self.t("s_language"), padding=10)
         lang.pack(fill="x")
@@ -76,10 +58,8 @@ class SettingsTab(ttk.Frame):
         bar.pack(fill="x", pady=(14, 0))
         ttk.Button(bar, text=self.t("apply"), style="Accent.TButton", command=self.apply).pack(side="left")
         ttk.Button(bar, text=self.t("check_env"), command=self.check).pack(side="left", padx=8)
-        ttk.Button(bar, text=self.t("t8_test"), command=self.test_t8).pack(side="left")
         self.msg = ttk.Label(bar, text="")
         self.msg.pack(side="left", padx=8)
-        self.fill_gguf()
 
     def _row(self, box, r, f):
         key, typ = f[0], f[1]
@@ -91,12 +71,6 @@ class SettingsTab(ttk.Frame):
         elif typ in ("int", "port"):
             lo, hi = (1024, 65535) if typ == "port" else (0, 999)
             ttk.Spinbox(box, textvariable=var, from_=lo, to=hi, width=8).grid(row=r, column=1, sticky="w")
-        elif typ == "gguf":
-            from h3panel.widgets import FilterCombo
-            cb = FilterCombo(box, textvariable=var, free_text=True)   # free text allowed (GGUF outside models_dir)
-            cb.grid(row=r, column=1, sticky="ew")
-            self.gguf_boxes.append(cb)
-            ttk.Button(box, text="↻", width=3, command=self.fill_gguf).grid(row=r, column=2, padx=4)
         elif key == "text_encoder":                  # same type-to-filter picker as the other model fields
             from h3panel.widgets import FilterCombo
             cb = FilterCombo(box, textvariable=var, free_text=True)
@@ -112,37 +86,12 @@ class SettingsTab(ttk.Frame):
         ttk.Label(box, text=self.t("s_" + key + "_hint"), foreground="#888", wraplength=560,
                   justify="left").grid(row=r, column=3, sticky="w", padx=6, pady=2)
 
-    def fill_gguf(self):
-        """GGUF list from <models>/LLM (where the T8 node looks for local models)."""
-        d = core.models_dir(self.app.settings) / "LLM"
-        names = sorted(p.name for p in d.glob("*.gguf")) if d.is_dir() else []
-        models = [n for n in names if "mmproj" not in n.lower()]
-        mmproj = [""] + [n for n in names if "mmproj" in n.lower()]
-        if len(self.gguf_boxes) == 2:
-            self.gguf_boxes[0]["values"], self.gguf_boxes[1]["values"] = models, mmproj
 
     def browse(self, var, kind):
         p = filedialog.askdirectory() if kind == "dir" else filedialog.askopenfilename(filetypes=[("exe", "*.exe"), ("*", "*.*")])
         if p:
             var.set(p)
 
-    def use_lod(self):
-        """Point T8 / prompt enhancement at the llama_on_demand plugin (OpenAI API, llama-server per request)."""
-        from h3panel import t8_bridge
-        cfg = t8_bridge.lod_config()
-        self.vars["t8_source"].set("api")
-        self.vars["t8_api_base"].set(t8_bridge.lod_base(cfg) + "/v1")
-        self.vars["t8_api_model"].set(cfg.get("default_model") or "")
-        self.vars["t8_api_key"].set(cfg.get("api_key") or "")
-        self.apply()
-
-    def open_lod(self):
-        """Start the plugin if needed and open its settings page."""
-        import webbrowser
-        from h3panel import t8_bridge
-        port = t8_bridge.lod_config().get("listen_port", 1235)
-        t8_bridge.lod_ensure(t8_bridge.lod_base() + "/v1", wait=8)
-        webbrowser.open(f"http://127.0.0.1:{port}/")      # settings page is local-only
 
     def apply(self):
         s = self.app.settings
@@ -154,10 +103,6 @@ class SettingsTab(ttk.Frame):
         if not s.get("models_dir"):
             core.models_dir(s)                     # empty = auto-detect again
             self.vars["models_dir"].set(s.get("models_dir", ""))
-        if not s.get("t8_node_dir"):
-            from h3panel import t8_bridge
-            s["t8_node_dir"] = t8_bridge.find_node_dir(s)
-            self.vars["t8_node_dir"].set(s["t8_node_dir"])
         s.save()
         self.app.refresh_title()          # tela.exe may have changed → re-read its version
         widgets.INITIAL_DIR["path"] = s.get("input_dir") or ""
@@ -168,7 +113,6 @@ class SettingsTab(ttk.Frame):
         for tab in self.app.tabs:
             if hasattr(tab, "refresh_models"):
                 tab.refresh_models(True)
-        self.fill_gguf()
         if lang_changed:
             messagebox.showinfo(self.t("app_title"), self.t("restart_for_language"))
 
@@ -186,18 +130,6 @@ class SettingsTab(ttk.Frame):
             lines += ["", f"tela doctor: {e}"]
         self.app.show_text(self.t("check_env"), "\n".join(lines))
 
-    def test_t8(self):
-        from h3panel import t8_bridge
-        self.msg.configure(text=self.t("enhancing"), foreground="#06c")
-
-        def work():
-            try:
-                info = t8_bridge.node_info(dict(self.app.settings))
-            except Exception as e:  # noqa: BLE001
-                info = f"{type(e).__name__}: {e}"
-            text = self.t(info) if info in self.t.base else info
-            self.app.call_soon(lambda: (self.msg.configure(text="", foreground="#080"), self.app.show_text("T8", text)))
-        threading.Thread(target=work, daemon=True).start()
 
 
 def build(parent, app):

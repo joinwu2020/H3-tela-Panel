@@ -326,6 +326,9 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ## 版本紀錄
 
 ### 20261221
+- 新分頁「T8 提示詞」：⚙ T8 設定（節點資料夾、API 網址 / 模型 / Key、增強方式、語言，原本在設定頁）＋ MiniMax H3、H3 Image 兩個子分頁（T8 Prompt Studio 的 Python 介面版），含 T8 案例模板、色彩 / 創作者風格、分鏡導演、長片 || 分段、預覽完整請求（不送出），結果可一鍵套用到生成分頁的提示詞框
+- 提示詞優化只走 API：移除 T8 節點內建的本地 GGUF / llama-server 設定，本地模型改由 llama_on_demand 外掛管理（⚙ T8 設定的「使用 llama_on_demand 外掛」自動填入網址）
+- API 呼叫支援 http / https、本機 127.0.0.1 / 區網與外部 GPT、Gemini、Claude（OpenAI 相容端點）：網址自動補 `/chat/completions`（Gemini 的 `/v1beta/openai` 也正確）；外部 API 必填 Key 與模型；`chat_template_kwargs` 只送本機；GPT-5 / o 系列自動改用 `max_completion_tokens`，服務拒絕的參數自動移除重試
 - 「SelfLift 潛空間放大」改名為「二採（SelfLift）」，預設 off（不二採）
 - 介面：加入佇列、停止 tela、釋放 VRAM、查看 tela 指令、重設表單統一放在視窗最下方固定列，所有分頁共用；分頁內容過長（展開生成設定）時改為捲動，底部列與分頁標籤固定不動
 - 「釋放 VRAM」：tela 0.5.26 serve 用 `POST /free` 釋放顯存但保持待命，舊版 tela 則停止 serve

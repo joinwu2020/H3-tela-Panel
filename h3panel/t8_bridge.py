@@ -5,9 +5,8 @@ Same approach as T8 Prompt Studio's t8_boot.py: install tiny ComfyUI stand-ins, 
 modules from its folder and call MiniMaxH3PromptEnhancer / MiniMaxH3ImagePromptEnhancer directly.
 The node code is read from your node folder at run time (never copied), so `git pull` there updates it.
 
-LLM source (Settings → 提示詞優化):
-  api   : any OpenAI-compatible URL (LM Studio, llama-server, llama_on_demand, NVIDIA…)
-  local : the node's own local GGUF mode (it starts llama-server itself and unloads it after the run)
+LLM source: any OpenAI-compatible URL (llama_on_demand plugin for local GGUF, LM Studio, NVIDIA…).
+Local model loading / unloading is configured in llama_on_demand, not here.
 """
 from __future__ import annotations
 
@@ -160,65 +159,9 @@ def _boot(s: dict) -> dict[str, Any]:
         _MODS["h3i_c"] = load("h3_image_contract")
     except Exception:  # noqa: BLE001 - node older than 1.41
         _MODS["h3i"] = _MODS["h3i_c"] = None
-    _patch_local_runtime(load, s)
     _BOOTED["dir"] = node_dir
     return _MODS
 
-
-def _patch_local_runtime(load, s: dict) -> None:
-    """Let the node's local GGUF mode use the llama-server chosen in Settings (as T8 Prompt Studio does)."""
-    try:
-        rt = load("local_qwen_standalone_runtime")
-    except Exception:  # noqa: BLE001
-        return
-    orig = rt.available_runtime_specs
-
-    def with_custom():
-        specs, warnings = orig()
-        p = str(_CUR.get("t8_llama_server") or "").strip().strip('"')
-        if p:
-            exe = Path(p)
-            if exe.is_dir():
-                exe = next((exe / n for n in ("llama-server.exe", "llama-server") if (exe / n).is_file()), exe)
-            if exe.is_file():
-                custom = rt.RuntimeSpec(executable=exe.resolve(), library_dirs=(exe.resolve().parent,),
-                                        backend="llama.cpp (H3 Panel)", source="H3 Panel")
-                specs = [custom, *[x for x in specs if getattr(x, "executable", None) != custom.executable]]
-            else:
-                warnings = [*warnings, f"llama-server not found: {exe}"]
-        return specs, warnings
-
-    def no_python_runtime():
-        # llama-cpp-python is often half-installed (missing llama.dll) and its import raises RuntimeError,
-        # which the node does not catch. H3 Panel always uses llama-server instead.
-        raise rt.LocalQwenRuntimeError("llama-cpp-python fallback disabled by H3 Panel; set llama-server in Settings.")
-
-    rt.load_python_runtime_spec = no_python_runtime
-    rt.available_runtime_specs = with_custom
-
-    # extra llama-server arguments (e.g. Qwen4-35B-A3B: -ot per_layer_token_embd=CPU --fit on)
-    server_cls = getattr(rt, "LlamaServer", None)
-    if server_cls is not None and hasattr(server_cls, "_start_arguments"):
-        orig_args = server_cls._start_arguments
-
-        def start_arguments(self):
-            import shlex
-            base = orig_args(self)
-            extra = shlex.split(str(_CUR.get("t8_llama_args") or ""), posix=(os.name != "nt"))
-            locked = {"--model", "-m", "--alias", "-a", "--api-key", "--host", "--port", "--mmproj", "-mm"}
-            extra = [t.strip('"') for t in extra if t.split("=", 1)[0] not in locked]
-            flags = {t.split("=", 1)[0] for t in extra if t.startswith("-")} - {"-ot", "--override-tensor"}
-            out, i = [base[0]], 1
-            while i < len(base):                      # a flag given in extra replaces the node's own value
-                has_val = i + 1 < len(base) and not base[i + 1].startswith("-")
-                if base[i].startswith("-") and base[i] in flags:
-                    i += 2 if has_val else 1
-                    continue
-                out.append(base[i])
-                i += 1
-            return out + extra
-
-        server_cls._start_arguments = start_arguments
 
 
 def _install_extra_body() -> None:
@@ -242,14 +185,6 @@ def _install_extra_body() -> None:
     requests.Session.request = request
 
 
-def _llama_server_ok(s: dict) -> bool:
-    import shutil
-    p = str(s.get("t8_llama_server") or "").strip().strip('"')
-    if p:
-        exe = Path(p)
-        return exe.is_file() or any((exe / n).is_file() for n in ("llama-server.exe", "llama-server"))
-    return bool(shutil.which("llama-server"))
-
 
 # ---------------------------------------------------------------- inputs
 
@@ -267,20 +202,10 @@ def _refs(paths: list[str], limit: int):
 
 def _provider(s: dict, mods: dict) -> dict[str, Any]:
     h3 = mods["h3"]
-    if s.get("t8_source") == "local":
-        if not s.get("t8_local_model"):
-            raise T8Error("t8_no_gguf")
-        if not _llama_server_ok(s):
-            raise T8Error("t8_no_llama_server")
-        kw = {"api_mode": getattr(h3, "LOCAL_QWEN_API_MODE", "本地 GGUF（llama.cpp / Qwen，离线）"),
-              "local_model": s["t8_local_model"]}            # node default unloads llama-server after the run
-        if s.get("t8_local_mmproj"):
-            kw["local_mmproj"] = s["t8_local_mmproj"]
-        return kw
     base = str(s.get("t8_api_base") or "").strip()
     if not base:
         raise T8Error("t8_no_api")
-    return {"api_mode": h3.OPENAI_API_MODE, "openai_base_url": base, "custom_model": s.get("t8_api_model") or "",
+    return {"api_mode": h3.OPENAI_API_MODE, "openai_base_url": chat_url(base), "custom_model": s.get("t8_api_model") or "",
             "api_key": s.get("t8_api_key") or "sk-local"}     # T8 refuses an empty key; local servers ignore it
 
 
@@ -363,10 +288,6 @@ def _swap_prompt(values: dict[str, Any], brief: str, s: dict) -> str:
     you typed describe the new character."""
     from . import core as _core
     pics = [p for p in (values.get("pics") or []) if Path(p).is_file()]
-    if s.get("t8_source") == "local":
-        mm = _find_gguf(s.get("t8_local_mmproj") or "", s)
-        if not (mm and Path(mm).is_file()):
-            raise T8Error("t8_need_mmproj")      # the swap analysis has to look at pictures
     strip = _guide_strip(values, s)
 
     def work(chat) -> str:
@@ -391,8 +312,6 @@ def _swap_prompt(values: dict[str, Any], brief: str, s: dict) -> str:
 
     try:
         with _LOCK:
-            if s.get("t8_source") == "local":
-                return _local_session(s, True, work)
             return work(lambda system, user, images=(): _chat_direct(system, user, s, list(images)))
     finally:
         if strip:
@@ -621,115 +540,7 @@ def _user_content(user: str, images: list[str]):
     return content
 
 
-def _find_gguf(name: str, s: dict) -> str:
-    """Settings may hold a bare file name (the T8 node looks it up in ComfyUI/models/LLM): find the real file."""
-    name = str(name or "").strip().strip('"')
-    if not name or Path(name).is_file():
-        return name
-    roots = []
-    if s.get("models_dir"):
-        md = Path(s["models_dir"])
-        roots += [md / "LLM", md / "llm", md]
-    if s.get("t8_llama_server"):                    # …/ComfyUI/custom_nodes/<T8>/runtime/llama-xxx/llama-server.exe
-        for up in Path(str(s["t8_llama_server"]).strip('"')).parents:
-            if (up / "models" / "LLM").is_dir():
-                roots.append(up / "models" / "LLM")
-                break
-    nd = find_node_dir(s)
-    if nd:
-        n = Path(nd)
-        roots += [n.parent.parent / "models" / "LLM", n / "models", n]
-    base = Path(name).name
-    for r in roots:
-        if (r / base).is_file():
-            return str(r / base)
-    for r in roots[:2]:
-        if r.is_dir():
-            hit = next(iter(r.rglob(base)), None)
-            if hit:
-                return str(hit)
-    return name
 
-
-def _local_chat(system: str, user: str, s: dict, images: list[str]) -> str:
-    return _local_session(s, bool(images), lambda chat: chat(system, user, images))
-
-
-def _local_session(s: dict, want_images: bool, work):
-    """Start llama-server (Settings → T8 local GGUF / mmproj / extra args), ask once, then stop it
-    (same on-demand behaviour as the T8 node, but with our own system prompt)."""
-    import shlex
-    import socket
-    import subprocess
-    import time
-    import urllib.request
-    if not s.get("t8_local_model"):
-        raise T8Error("t8_no_gguf")
-    p = str(s.get("t8_llama_server") or "").strip().strip('"')
-    exe = Path(p) if p else None
-    if exe is not None and exe.is_dir():
-        exe = next((exe / n for n in ("llama-server.exe", "llama-server") if (exe / n).is_file()), None)
-    if exe is None or not exe.is_file():
-        import shutil
-        w = shutil.which("llama-server")
-        if not w:
-            raise T8Error("t8_no_llama_server")
-        exe = Path(w)
-    with socket.socket() as so:
-        so.bind(("127.0.0.1", 0))
-        port = so.getsockname()[1]
-    model = _find_gguf(s["t8_local_model"], s)
-    if not Path(model).is_file():
-        raise T8Error("t8_gguf_missing", model)
-    mmproj = _find_gguf(s.get("t8_local_mmproj") or "", s)
-    cmd = [str(exe), "-m", model, "--host", "127.0.0.1", "--port", str(port), "--alias", "h3panel"]
-    use_img = bool(want_images and mmproj and Path(mmproj).is_file())
-    if use_img:
-        cmd += ["--mmproj", mmproj]
-    extra = [t.strip('"') for t in shlex.split(str(s.get("t8_llama_args") or ""), posix=(os.name != "nt"))]
-    given = {t.split("=", 1)[0] for t in extra if t.startswith("-")}
-    # defaults like the T8 node's own launch: without -c llama-server reserves the model's full training
-    # context (262k for Qwen) and dies out of memory at start
-    for names, val in ((("-c", "--ctx-size"), ["-c", "32768"]), (("-ngl", "--n-gpu-layers", "--gpu-layers"), ["-ngl", "999"]),
-                       (("--jinja", "--no-jinja"), ["--jinja"])):
-        if not given & set(names):
-            cmd += val
-    cmd += extra
-    flags = 0x08000000 if os.name == "nt" else 0
-    from . import core as _core
-    logf = _core.DATA / "llama_server_last.log"
-    logf.parent.mkdir(parents=True, exist_ok=True)
-    lf = open(logf, "w", encoding="utf-8", errors="replace")
-    lf.write(" ".join(cmd) + "\n\n")
-    lf.flush()
-    env = dict(os.environ, PATH=str(exe.parent) + os.pathsep + os.environ.get("PATH", ""))
-    proc = subprocess.Popen(cmd, stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                            creationflags=flags, cwd=str(exe.parent), env=env)
-    try:
-        t0 = time.time()
-        while True:
-            if proc.poll() is not None:
-                lf.flush()
-                tail = logf.read_text(encoding="utf-8", errors="replace").splitlines()
-                raise T8Error("t8_llama_exit", "\n".join(tail[:1] + ["…"] + tail[-12:]))
-            try:
-                with urllib.request.urlopen(f"http://127.0.0.1:{port}/health", timeout=3) as r:
-                    if r.status == 200:
-                        break
-            except Exception:  # noqa: BLE001
-                pass
-            if time.time() - t0 > 900:
-                raise T8Error("t8_llama_timeout")
-            time.sleep(1)
-        loc = dict(s, t8_api_base=f"http://127.0.0.1:{port}/v1", t8_api_model="h3panel", t8_api_key="sk-local")
-        return work(lambda system, user, images=(): _chat_direct(system, user, loc, list(images) if use_img else []))
-    finally:
-        lf.close()
-        proc.terminate()
-        try:
-            proc.wait(timeout=15)
-        except Exception:  # noqa: BLE001
-            proc.kill()
 
 
 # ---------------------------------------------------------------- llama_on_demand plugin (plugins/llama_on_demand)
@@ -819,6 +630,34 @@ def lod_ensure(base: str, wait: float = 20) -> bool:
     return False
 
 
+def chat_url(base: str) -> str:
+    """OpenAI-compatible chat URL from what the user typed, for http and https alike:
+      http://127.0.0.1:1235               → …/v1/chat/completions      (llama_on_demand, LM Studio, llama-server)
+      https://api.openai.com/v1           → …/v1/chat/completions      (GPT)
+      https://api.anthropic.com/v1        → …/v1/chat/completions      (Claude, OpenAI-compatible endpoint)
+      https://generativelanguage.googleapis.com/v1beta/openai → …/v1beta/openai/chat/completions (Gemini)
+      a full …/chat/completions URL is kept as is."""
+    from urllib.parse import urlsplit, urlunsplit
+    b = str(base or "").strip().rstrip("/")
+    u = urlsplit(b)
+    if u.scheme.lower() not in ("http", "https") or not u.netloc:
+        raise T8Error("t8_bad_url")
+    path = u.path.rstrip("/")
+    if not path.endswith("/chat/completions"):
+        path = (path or "/v1") + "/chat/completions"
+    return urlunsplit((u.scheme.lower(), u.netloc, path, u.query, ""))
+
+
+def is_local_url(url: str) -> bool:
+    """127.x / localhost / LAN (10.x, 192.168.x, 172.16-31.x) / *.local → a local server (llama_on_demand…)."""
+    from urllib.parse import urlsplit
+    host = (urlsplit(str(url or "")).hostname or "").lower()
+    if lod_is_local(host) or host.endswith(".local") or host.startswith(("10.", "192.168.")):
+        return True
+    parts = host.split(".")
+    return len(parts) == 4 and parts[0] == "172" and parts[1].isdigit() and 16 <= int(parts[1]) <= 31
+
+
 def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = None) -> str:
     """Plain OpenAI-compatible chat call to the T8 API settings (base / model / key / extra JSON)."""
     import json as _json
@@ -827,27 +666,57 @@ def _chat_direct(system: str, user: str, s: dict, images: list[str] | None = Non
     if not base:
         raise T8Error("t8_no_api")
     lod_ensure(base)                    # llama_on_demand plugin: start it if it is the target and not running
-    url = base if base.endswith("/chat/completions") else (base + ("/chat/completions" if base.endswith("/v1") else "/v1/chat/completions"))
-    body = {"model": s.get("t8_api_model") or "", "temperature": 0.35, "max_tokens": 8192,
-            "messages": [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images or [])}],
-            # reasoning models (Qwen3/4 thinking) otherwise spend the whole budget in <think> and return empty content
-            "chat_template_kwargs": {"enable_thinking": False}}
+    url = chat_url(base)
+    local = is_local_url(url)
+    key = str(s.get("t8_api_key") or "").strip()
+    if not key and not local:
+        raise T8Error("t8_need_key")                 # GPT / Gemini / Claude… always need a key
+    model = str(s.get("t8_api_model") or "").strip()
+    if not model and not local:
+        raise T8Error("t8_need_model")
+    body = {"model": model, "temperature": 0.35, "max_tokens": 8192,
+            "messages": [{"role": "system", "content": system}, {"role": "user", "content": _user_content(user, images or [])}]}
+    if local:      # llama.cpp only: Qwen3/4 thinking otherwise spends the whole budget in <think> (cloud APIs reject it)
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+    from urllib.parse import urlsplit
+    if urlsplit(url).hostname == "api.openai.com" and re.match(r"^(?:gpt-[5-9]|o[1-9])", model):
+        body["max_completion_tokens"] = body.pop("max_tokens")         # GPT-5 / o-series
+        body.pop("temperature", None)
     raw = str(s.get("t8_api_extra") or "").strip()
     if raw:
         try:
             body.update(_json.loads(raw))
         except ValueError:
             raise T8Error("t8_bad_extra")
-    rq = urllib.request.Request(url, data=_json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
-                                headers={"Content-Type": "application/json",
-                                         "Authorization": "Bearer " + (s.get("t8_api_key") or "sk-local")})
+    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + (key or "sk-local")}
+    if "anthropic.com" in url:
+        headers["x-api-key"] = key
     import urllib.error
-    try:
-        with urllib.request.urlopen(rq, timeout=900) as r:
-            data = _json.loads(r.read().decode("utf-8", "replace"))
-    except urllib.error.HTTPError as e:              # show the server's reason, not just "400 Bad Request"
-        detail = e.read().decode("utf-8", "replace")[:1500]
-        raise T8Error("t8_http_error", f"HTTP {e.code} {url}\n{detail}") from None
+    data: dict = {}
+    for _ in range(4):        # adapt once per option the provider rejects (as Tela-H3-Studio does)
+        rq = urllib.request.Request(url, data=_json.dumps(body, ensure_ascii=False).encode("utf-8"), method="POST",
+                                    headers=headers)
+        try:
+            with urllib.request.urlopen(rq, timeout=900) as r:
+                data = _json.loads(r.read().decode("utf-8", "replace"))
+            break
+        except urllib.error.HTTPError as e:          # show the server's reason, not just "400 Bad Request"
+            detail = e.read().decode("utf-8", "replace")[:1500]
+            low = detail.lower()
+            if e.code in (400, 422):
+                if "max_tokens" in body and "max_completion_tokens" in low:
+                    body["max_completion_tokens"] = body.pop("max_tokens")
+                    continue
+                if "temperature" in body and "temperature" in low:
+                    body.pop("temperature")
+                    continue
+                if "chat_template_kwargs" in body and any(w in low for w in ("chat_template_kwargs", "unrecognized",
+                                                                              "unknown", "extra")):
+                    body.pop("chat_template_kwargs")
+                    continue
+            raise T8Error("t8_http_error", f"HTTP {e.code} {url}\n{detail}") from None
+        except urllib.error.URLError as e:
+            raise T8Error("t8_http_error", f"{url}\n{e.reason}") from None
     ch = (data.get("choices") or [{}])[0]
     msg = ch.get("message") or {}
     raw_text = str(msg.get("content") or "")
@@ -931,8 +800,7 @@ def _h3_skill_prompt(mode: str, values: dict[str, Any], brief: str, s: dict) -> 
     else:
         pics = [p for p in (values.get("pics") or []) if p and Path(p).is_file()][:9]
     user = f"Notes:\n{brief}\n\nWrite the prompt."
-    chat = (lambda sy, u: _local_chat(sy, u, s, pics)) if s.get("t8_source") == "local" \
-        else (lambda sy, u: _chat_direct(sy, u, s, pics))
+    chat = lambda sy, u: _chat_direct(sy, u, s, pics)  # noqa: E731
     with _LOCK:
         text = h3_skill.clean(chat(system, user))
         errs = h3_skill.validate(text, route, beats, eff)
@@ -948,14 +816,11 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     brief = str(values.get("prompt") or "").strip()
     if not brief:
         raise T8Error("err_prompt")
-    if s.get("t8_source") != "local":
-        lod_ensure(str(s.get("t8_api_base") or ""))      # T8 node / direct API may point at llama_on_demand
+    lod_ensure(str(s.get("t8_api_base") or ""))      # T8 node / direct API may point at llama_on_demand
     if mode == "ideo":
         pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:3]
         user = f"Notes: {brief}\nWrite the prompt."
         with _LOCK:
-            if s.get("t8_source") == "local":
-                return _local_chat(ideogram_system_prompt(values), user, s, pics)
             return _chat_direct(ideogram_system_prompt(values), user, s, pics)
     if mode in ("t2v", "fl", "ref") and _use_h3_skill(mode, values, s):
         return _h3_skill_prompt(mode, values, brief, s)
@@ -965,7 +830,7 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
         sysp = h3_image_system_prompt(values, lang)
         user = f"Notes: {brief}\nWrite the caption."
         with _LOCK:
-            out = _local_chat(sysp, user, s, pics) if s.get("t8_source") == "local" else _chat_direct(sysp, user, s, pics)
+            out = _chat_direct(sysp, user, s, pics)
         return re.sub(r"(?s)<think>.*?</think>|^```[a-zA-Z]*\s*|\s*```$", "", out).strip()
     if mode == "dub":
         strip = _guide_strip({"guide": values.get("dub_video")}, s) if values.get("dub_video") else ""
@@ -973,8 +838,7 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
         try:
             with _LOCK:
                 imgs = [strip] if strip else []
-                out = _local_chat(DUB_SYS, user, s, imgs) if s.get("t8_source") == "local" \
-                    else _chat_direct(DUB_SYS, user, s, imgs)
+                out = _chat_direct(DUB_SYS, user, s, imgs)
         finally:
             if strip:
                 Path(strip).unlink(missing_ok=True)
@@ -983,19 +847,16 @@ def enhance(mode: str, values: dict[str, Any], s: dict) -> str:
         return _swap_prompt(values, brief, s)
     if mode == "remake":
         # Viggle swap / edit: Tela-H3-Studio v0.4.8 system prompts, not the T8 node (T8 only knows generation tasks).
-        # API → straight call; local → on-demand llama-server with the same GGUF / mmproj / args.
         pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:9]
         user = f"Notes: {brief}\nWrite the prompt."
         with _LOCK:
-            if s.get("t8_source") == "local":
-                return _local_chat(remake_system_prompt(values), user, s, pics)
             return _chat_direct(remake_system_prompt(values), user, s, pics)
     with _LOCK:
         _CUR.clear()
         _CUR.update(s)
         _CUR["_extra_body"] = None
         raw = str(s.get("t8_api_extra") or "").strip()
-        if raw and s.get("t8_source") != "local":
+        if raw and True:
             import json as _json
             try:
                 val = _json.loads(raw)
