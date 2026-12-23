@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261221"
+PANEL_VERSION = "20261224"
 import hashlib
 import json
 import os

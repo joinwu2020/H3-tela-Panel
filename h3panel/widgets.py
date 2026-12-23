@@ -450,7 +450,8 @@ class FileList(ttk.Frame):
                 self.extend([p])
                 self.after(1, lambda: quick.set(""))
             quick = model_picker(self, kind, add_one)
-            quick.grid(row=5, column=0, columnspan=2, sticky="ew", pady=(3, 0))
+            quick.configure(width=66)
+            quick.grid(row=5, column=0, columnspan=2, sticky="w", pady=(3, 0))
         enable_drop(self.lb, self.extend)
         self._render()
 
@@ -548,7 +549,7 @@ class LoraList(ttk.Frame):
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=(2, 0))
         ttk.Button(bar, text=self.t("lora_add"), command=lambda: self.add_row()).pack(side="left")
-        ttk.Label(bar, text=self.t("lora_hint"), foreground="#888").pack(side="left", padx=8)
+        ttk.Label(bar, text=self.t("lora_hint"), foreground="#888", wraplength=760, justify="left").pack(side="left", padx=8)
 
     def set_files(self, files: list[str]) -> None:
         self.files = files
@@ -560,8 +561,8 @@ class LoraList(ttk.Frame):
         f.pack(fill="x", pady=1)
         row = {"frame": f, "file": tk.StringVar(value=file), "st": tk.StringVar(value=f"{float(strength):g}"),
                "mode": tk.StringVar(value=mode if mode in self.MODES else "auto")}
-        row["box"] = FilterCombo(f, textvariable=row["file"], values=self.files)
-        row["box"].pack(side="left", fill="x", expand=True)
+        row["box"] = FilterCombo(f, textvariable=row["file"], values=self.files, width=66)
+        row["box"].pack(side="left")
         row["box"].bind("<<ComboboxSelected>>", lambda e: self.on_pick and self.on_pick(row))
         ttk.Label(f, text=self.t("f_lora_strength")).pack(side="left", padx=(6, 2))
         ttk.Spinbox(f, textvariable=row["st"], from_=-1000, to=1000, increment=0.05, width=7).pack(side="left")
@@ -628,18 +629,31 @@ class ModeForm(ttk.Frame):
         if f.get("label"):                             # e.g. 參考圖（選填）on the text-to-image tabs
             parent.grid_slaves(row=row, column=0)[0].configure(text=self.t(f["label"]))
         hint_key = f"h_{self.mode}_{key}"
-        if hint_key in self.t.base:                    # optional grey hint to the right of the widget
-            ttk.Label(parent, text=self.t(hint_key), foreground="#888").grid(row=row, column=1, sticky="e", padx=(0, 4))
+        hint = self.t(hint_key) if hint_key in self.t.base else ""
+
+        def with_hint(make):
+            """Fixed-size control with its grey hint right next to it (wraps instead of running off the window)."""
+            box = ttk.Frame(parent)
+            box.grid(row=row, column=1, columnspan=2, sticky="ew", pady=3)
+            w = make(box)
+            w.pack(side="left", anchor="n")
+            if hint:
+                lab = ttk.Label(box, text=hint, foreground="#888", justify="left", wraplength=700)
+                lab.pack(side="left", padx=8, fill="x", expand=True, anchor="w")
+                box.bind("<Configure>", lambda e, l=lab, ww=w: l.configure(
+                    wraplength=max(200, e.width - ww.winfo_width() - 24)), add="+")
+            return w
         if typ == "combo":
             var = tk.StringVar(value=str(f.get("default", "")))
-            w = ttk.Combobox(parent, textvariable=var, values=f.get("options", []), state="readonly", width=12)
-            w.grid(row=row, column=1, sticky="w", pady=3)
+            width = max(12, min(28, max((len(str(o)) for o in f.get("options", [])), default=12) + 2))
+            with_hint(lambda b: ttk.Combobox(b, textvariable=var, values=f.get("options", []), state="readonly",
+                                             width=width))
             self.widgets[key] = var
         elif typ in ("int", "float"):
             var = tk.StringVar(value=str(f.get("default", "")))
             inc = 1 if typ == "int" else 0.5
-            w = ttk.Spinbox(parent, textvariable=var, from_=f.get("min", 0), to=f.get("max", 9999), increment=inc, width=12)
-            w.grid(row=row, column=1, sticky="w", pady=3)
+            with_hint(lambda b: ttk.Spinbox(b, textvariable=var, from_=f.get("min", 0), to=f.get("max", 9999),
+                                            increment=inc, width=12))
             self.widgets[key] = var
         elif typ == "check":
             var = tk.BooleanVar(value=bool(f.get("default")))
@@ -655,8 +669,8 @@ class ModeForm(ttk.Frame):
             self.widgets[key] = w
         elif typ == "text":
             var = tk.StringVar()
-            if hint_key in self.t.base:                # leave room for the hint on the right
-                ttk.Entry(parent, textvariable=var, width=40).grid(row=row, column=1, sticky="w", pady=3)
+            if hint:
+                with_hint(lambda b: ttk.Entry(b, textvariable=var, width=40))
             else:
                 ttk.Entry(parent, textvariable=var).grid(row=row, column=1, sticky="ew", pady=3)
             self.widgets[key] = var
@@ -674,19 +688,22 @@ class ModeForm(ttk.Frame):
         ttk.Button(sv, text=self.t("saved_load"), command=self.load_saved).pack(side="left", padx=(6, 0))
         ttk.Button(sv, text=self.t("saved_save"), command=self.save_saved).pack(side="left", padx=4)
         ttk.Button(sv, text=self.t("saved_delete"), command=self.delete_saved).pack(side="left")
-        ttk.Label(sv, text=self.t("saved_hint"), foreground="#888").pack(side="left", padx=8)
+        ttk.Label(sv, text=self.t("saved_hint"), foreground="#888", wraplength=560, justify="left").pack(side="left", padx=8)
         r += 1
         # model row
         self._label(r, "checkpoint")
         self.ckpt = tk.StringVar()
-        self.ckpt_box = FilterCombo(self, textvariable=self.ckpt)
-        self.ckpt_box.grid(row=r, column=1, sticky="ew", pady=3)
-        ttk.Button(self, text="↻", width=3, command=lambda: self.refresh_models(True)).grid(row=r, column=2, padx=(4, 0))
+        cf = ttk.Frame(self)
+        cf.grid(row=r, column=1, columnspan=2, sticky="w", pady=3)
+        self.ckpt_box = FilterCombo(cf, textvariable=self.ckpt, width=72)
+        self.ckpt_box.pack(side="left")
+        ttk.Button(cf, text="↻", width=3, command=lambda: self.refresh_models(True)).pack(side="left", padx=(4, 0))
         r += 1
         self._label(r, "preset")
         self.preset = tk.StringVar()
         ids = [p["id"] for p in core.PRESETS[self.mode]]
-        self.preset_box = ttk.Combobox(self, state="readonly", values=[self.t("preset_" + i) for i in ids], width=24)
+        self.preset_box = ttk.Combobox(self, state="readonly", values=[self.t("preset_" + i) for i in ids],
+                                       width=max(24, max(len(self.t("preset_" + i)) for i in ids) + 4))
         self.preset_box.grid(row=r, column=1, sticky="w", pady=3)
         self.preset_box.bind("<<ComboboxSelected>>", lambda e: (self.preset.set(ids[self.preset_box.current()]),
                                                                 self._sync_preset_loras(),
@@ -736,7 +753,7 @@ class ModeForm(ttk.Frame):
         self.enh_btn = ttk.Button(ef, text=self.t("enhance"), command=self.enhance)
         self.enh_btn.pack(side="left")
         ttk.Button(ef, text=self.t("enhance_undo"), command=self.undo_enhance).pack(side="left", padx=6)
-        self.enh_msg = ttk.Label(ef, text=self.t("enhance_hint"), foreground="#888")
+        self.enh_msg = ttk.Label(ef, text=self.t("enhance_hint"), foreground="#888", wraplength=760, justify="left")
         self.enh_msg.pack(side="left", padx=6)
         self._brief = None
         r += 1

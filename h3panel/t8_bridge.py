@@ -475,18 +475,38 @@ DUB_SYS = (
     "beyond what anchors a sound, positive wording only.")
 
 
+def _edit_paragraph(text: str) -> str:
+    """Viggle edit answer → one clean paragraph (drops fences, headers and the old text the model echoed back)."""
+    t = re.sub(r"(?s)<think>.*?</think>", "", text or "").strip()
+    t = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", t).strip()
+    paras = [p.strip() for p in re.split(r"\n\s*\n", t) if p.strip()]
+    hit = next((p for p in paras if p.lstrip().startswith("Edit <Video 1>")), None)
+    if hit is not None:                                   # the answer itself; anything after it is echo
+        return " ".join(hit.split())
+    head = re.compile(r"(?im)^(subject_definitions|summary|retention_analysis|detailed_description|"
+                      r"overall_soundscape|non_diegetic_music|integrated_multimodal_description)\s*:")
+    keep = [p for p in paras if not head.search(p)]
+    return " ".join(" ".join(keep).split())
+
+
 def remake_system_prompt(values: dict[str, Any]) -> str:
     """Viggle Remake swap / edit rewrite rules (ported from Tela-H3-Studio v0.4.8 /api/polish-prompt)."""
     pics = values.get("pics") or []
     extra = (f"Reference additional details from {', '.join(f'<Picture {i}>' for i in range(2, len(pics) + 1))}. "
              if len(pics) > 1 else "")
     if values.get("variant") == "edit":
-        return ("You are a video editing prompt engineer for Viggle Remake (sfumato-ai/tela). "
-                f"{extra}Rewrite the user's video edit instruction into a clear, concise English instruction "
-                "describing the exact visual edit while preserving camera motion, lighting consistency, and any "
-                "<Picture N> / <Video 1> tags. Refer to the source as <Video 1>. State plainly what changes and what "
-                "must stay exactly as in <Video 1> (the person's identity, face, makeup, hair, outfit, body motion and "
-                "timing, camera movement) unless the user asks to change it. Output ONLY the prompt text with no markdown fences.")
+        refs = (f"<Picture 1>{'…<Picture ' + str(len(pics)) + '>' if len(pics) > 1 else ''} are visual references: "
+                "do not describe what they look like, just say the edited element follows the referenced picture "
+                "exactly. " if pics else "")
+        return ("You are a video editing prompt engineer for Viggle Remake edit (sfumato-ai/tela). The user's text may "
+                "be a short note OR an old prompt in any format (even H3 section headers such as subject_definitions:, "
+                "summary:, retention_analysis:). Read it only to understand the intended edit, then write a brand-new "
+                "prompt from scratch: never copy its sentences, section headers, tag lists or bullet lines. "
+                "Output exactly ONE English paragraph (no headers, no line breaks, no markdown), 50-120 words, that "
+                "starts with 'Edit <Video 1>:' and states (1) exactly what changes and (2) that everything else stays "
+                "exactly as in <Video 1>: identity, body motion and timing, camera movement, framing, lighting and "
+                f"background, unless the user asks to change them. {refs}{extra}Use positive wording. "
+                "Output ONLY the paragraph.")
     type_hint = {
         "cartoon_3d": "The character is a 3D cartoon/chibi mascot: preserve original head-to-body ratio and compact cartoon proportions. ",
         "anime": "The character is a stylized anime character: keep anime facial proportions, hair, outfit and shading. ",
@@ -870,9 +890,17 @@ def _enhance(mode: str, values: dict[str, Any], s: dict) -> str:
     if mode == "remake":
         # Viggle swap / edit: Tela-H3-Studio v0.4.8 system prompts, not the T8 node (T8 only knows generation tasks).
         pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:9]
-        user = f"Notes: {brief}\nWrite the prompt."
+        user = (f"User text (intent only; rewrite, do not copy):\n<<<\n{brief}\n>>>\nWrite the prompt."
+                if values.get("variant") == "edit" else f"Notes: {brief}\nWrite the prompt.")
         with _LOCK:
-            return _chat_direct(remake_system_prompt(values), user, s, pics)
+            out = _chat_direct(remake_system_prompt(values), user, s, pics)
+            if values.get("variant") == "edit":
+                out = _edit_paragraph(out)
+                if not out or re.search(r"(?im)^(subject_definitions|summary|retention_analysis|detailed_description)\s*:", out):
+                    out = _edit_paragraph(_chat_direct(remake_system_prompt(values), user + (
+                        "\nYour last answer kept the old format. Write ONE new paragraph starting with "
+                        "'Edit <Video 1>:' and nothing else."), s, pics))
+            return out
     with _LOCK:
         _CUR.clear()
         _CUR.update(s)

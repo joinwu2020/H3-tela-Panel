@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Tela 影片 / 圖片模型標籤工具：讀取同名 .meta.json，把 checkpoint / LoRA 名稱燒到畫面角落，
-可另外把提示詞加在畫面最上方或最下方（加高畫布，不蓋住原畫面）。
+可另外把提示詞加在畫面上 / 下（圖片）或左 / 右兩側（影片與圖片，加寬畫布、放在畫面之外）。
 
 需求：Python 3.9+、ffmpeg / ffprobe（在 PATH，或放在本檔同資料夾）
 執行：python tela_model_tag.py
@@ -194,19 +194,36 @@ class App(tk.Tk):
         self.v_pmax = tk.IntVar(value=0)                        # max lines, 0 = all
         self.v_palpha = tk.DoubleVar(value=0.55)                # prompt box opacity (0 = no box)
         self.v_pextend = tk.BooleanVar(value=False)             # add canvas instead of drawing over the picture
+        self.v_pside = tk.IntVar(value=45)                      # side band width, % of the picture width
         self.dims = (0, 0)
         self._build()
         self.load_settings()
         for v in (self.v_size, self.v_color, self.v_x, self.v_y, self.v_box, self.v_box_alpha, self.v_border, self.v_lh, self.v_pos,
                   self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_font,
-                  self.v_prompt_pos, self.v_psize, self.v_pmax, self.v_palpha, self.v_pextend):
+                  self.v_prompt_pos, self.v_psize, self.v_pmax, self.v_palpha, self.v_pextend, self.v_pside):
             v.trace_add("write", lambda *_: self.on_option_change())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     # ---------------- UI ----------------
     def _build(self) -> None:
-        left = ttk.Frame(self, padding=8)
-        left.pack(side="left", fill="y")
+        outer = ttk.Frame(self)
+        outer.pack(side="left", fill="y")
+        cv = tk.Canvas(outer, width=470, highlightthickness=0, borderwidth=0)
+        vsb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
+        cv.configure(yscrollcommand=vsb.set)
+        cv.pack(side="left", fill="y")
+        vsb.pack(side="left", fill="y")
+        left = ttk.Frame(cv, padding=8)
+        win = cv.create_window(0, 0, window=left, anchor="nw")
+        left.bind("<Configure>", lambda e: (cv.configure(scrollregion=cv.bbox("all"), width=left.winfo_reqwidth()),
+                                            cv.itemconfigure(win, width=left.winfo_reqwidth())))
+
+        def wheel(e):
+            w = self.winfo_containing(e.x_root, e.y_root)
+            if w is not None and str(w).startswith(str(cv)) and w.winfo_class() not in ("Text", "Listbox"):
+                cv.yview_scroll(-1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else 1, "units")
+        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(ev, wheel, add="+")
         right = ttk.Frame(self, padding=8)
         right.pack(side="left", fill="both", expand=True)
 
@@ -221,15 +238,17 @@ class App(tk.Tk):
         self.lst.bind("<<ListboxSelect>>", lambda e: self.load_selected())
         self.lst.bind("<Delete>", lambda e: self.remove_selected())
 
-        ttk.Label(left, text="標籤文字（每行一個，可手動修改；未改過會依 JSON 自動產生）").pack(anchor="w")
+        ttk.Label(left, text="標籤文字（每行一個，可手動修改；未改過會依 JSON 自動產生）", wraplength=440,
+                  justify="left").pack(anchor="w")
         self.txt = tk.Text(left, width=46, height=5, font=("Consolas", 10))
         self.txt.pack(fill="x")
         self.txt.bind("<KeyRelease>", lambda e: self.schedule_preview())
         row = ttk.Frame(left)
         row.pack(fill="x", pady=2)
-        for text, var in (("主模型", self.v_show_ckpt), ("全部 LoRA", self.v_show_lora), ("顯示強度", self.v_strength),
-                          ("種子", self.v_show_seed), ("生成耗時", self.v_show_time), ("tela 版本", self.v_show_ver)):
-            ttk.Checkbutton(row, text=text, variable=var).pack(side="left")
+        for i, (text, var) in enumerate((("主模型", self.v_show_ckpt), ("全部 LoRA", self.v_show_lora),
+                                         ("顯示強度", self.v_strength), ("種子", self.v_show_seed),
+                                         ("生成耗時", self.v_show_time), ("tela 版本", self.v_show_ver))):
+            ttk.Checkbutton(row, text=text, variable=var).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 8))
         ttk.Button(left, text="重新讀 JSON", command=self.reset_text).pack(anchor="e")
 
         g = ttk.LabelFrame(left, text="樣式", padding=6)
@@ -257,17 +276,20 @@ class App(tk.Tk):
         ttk.Entry(frow, textvariable=self.v_font, width=26).pack(side="left", fill="x", expand=True)
         ttk.Button(frow, text="…", width=3, command=self.pick_font).pack(side="left")
 
-        pf = ttk.LabelFrame(left, text="提示詞（僅圖片；讀 .meta.json 的 prompt）", padding=6)
+        pf = ttk.LabelFrame(left, text="提示詞（讀 .meta.json 的 prompt）", padding=6)
         pf.pack(fill="x", pady=(0, 6))
         prw = ttk.Frame(pf)
         prw.grid(row=0, column=0, columnspan=2, sticky="w")
         ttk.Label(prw, text="位置").pack(side="left")
-        for name in ("不加", "最上方", "最下方"):
-            ttk.Radiobutton(prw, text=name, value=name, variable=self.v_prompt_pos).pack(side="left", padx=4)
-        self._scale(pf, "提示詞大小", self.v_psize, 10, 72, 1)
-        self._scale(pf, "最多行數 (0=全部)", self.v_pmax, 0, 30, 2)
-        self._scale(pf, "底框透明度", self.v_palpha, 0.0, 1.0, 3, res=0.05)
-        ttk.Checkbutton(pf, text="加高畫布（不蓋住原圖）", variable=self.v_pextend).grid(row=4, column=0, columnspan=2, sticky="w")
+        for name in ("不加", "左側", "右側", "最上方", "最下方"):
+            ttk.Radiobutton(prw, text=name, value=name, variable=self.v_prompt_pos).pack(side="left", padx=3)
+        ttk.Label(pf, text="左 / 右側：影片與圖片都可用，畫布加寬放在畫面之外；上 / 下：僅圖片", foreground="#888",
+                  wraplength=430, justify="left").grid(row=1, column=0, columnspan=2, sticky="w")
+        self._scale(pf, "提示詞大小", self.v_psize, 10, 72, 2)
+        self._scale(pf, "側欄寬度 %", self.v_pside, 20, 120, 3)
+        self._scale(pf, "最多行數 (0=全部)", self.v_pmax, 0, 60, 4)
+        self._scale(pf, "底框透明度", self.v_palpha, 0.0, 1.0, 5, res=0.05)
+        ttk.Checkbutton(pf, text="上 / 下：加高畫布（不蓋住原圖）", variable=self.v_pextend).grid(row=6, column=0, columnspan=2, sticky="w")
 
         o = ttk.LabelFrame(left, text="輸出", padding=6)
         o.pack(fill="x")
@@ -285,11 +307,11 @@ class App(tk.Tk):
         ttk.Button(orow, text="…", width=3, command=lambda: self.v_outdir.set(filedialog.askdirectory() or self.v_outdir.get())).pack(side="left")
         brow = ttk.Frame(left)
         brow.pack(fill="x", pady=8)
-        ttk.Button(brow, text="輸出選取影片", command=lambda: self.run_export(all_files=False)).pack(side="left")
+        ttk.Button(brow, text="輸出選取項目", command=lambda: self.run_export(all_files=False)).pack(side="left")
         ttk.Button(brow, text="全部批次輸出", command=lambda: self.run_export(all_files=True)).pack(side="left", padx=6)
         self.prog = ttk.Progressbar(left, mode="determinate")
         self.prog.pack(fill="x")
-        self.status = ttk.Label(left, text=f"ffmpeg: {FFMPEG}", wraplength=330, foreground="#666")
+        self.status = ttk.Label(left, text=f"ffmpeg: {FFMPEG}", wraplength=440, foreground="#666")
         self.status.pack(anchor="w", pady=4)
 
         top = ttk.Frame(right)
@@ -320,11 +342,13 @@ class App(tk.Tk):
         self._ui.put(fn)
 
     def _scale(self, parent, label, var, lo, hi, row, res=1):
-        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w")
+        """Compact slider: label · slider · editable value on one line."""
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky="w", pady=1)
         f = ttk.Frame(parent)
-        f.grid(row=row, column=1, sticky="ew")
+        f.grid(row=row, column=1, sticky="ew", pady=1)
         tk.Scale(f, from_=lo, to=hi, resolution=res, orient="horizontal", variable=var,
-                 showvalue=True, length=200, sliderlength=18, width=12).pack(side="left")
+                 showvalue=False, length=200, sliderlength=16, width=10).pack(side="left")
+        ttk.Spinbox(f, from_=lo, to=hi, increment=res, textvariable=var, width=6).pack(side="left", padx=4)
 
     # ---------------- files ----------------
     def add_paths(self, paths) -> None:
@@ -441,9 +465,12 @@ class App(tk.Tk):
     def prompt_band(self, video: Path, width: int, tag: str) -> tuple[str, int, bool]:
         """Extra canvas above / below with the wrapped prompt → (filter, band height, on top)."""
         where = self.v_prompt_pos.get()
-        prompt = read_meta(video).get("prompt", "") if where != "不加" and is_image(video) else ""
+        side = where in ("左側", "右側")
+        prompt = read_meta(video).get("prompt", "") if where != "不加" and (side or is_image(video)) else ""
         if not prompt or width <= 0:
             return "", 0, False
+        if side:
+            return self.side_band(prompt, width, where == "左側", tag)
         size = int(self.v_psize.get())
         pitch = max(1, round(size * float(self.v_lh.get())))
         margin = max(8, size // 2)
@@ -473,12 +500,43 @@ class App(tk.Tk):
             parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common, f"y={y}"]))
         return ",".join(parts), band, top
 
+    def side_band(self, prompt: str, width: int, left: bool, tag: str) -> tuple[str, int, str]:
+        """Prompt beside the picture: canvas widened left / right (never covers the video) → (filter, band, side)."""
+        size = int(self.v_psize.get())
+        pitch = max(1, round(size * float(self.v_lh.get())))
+        margin = max(10, size // 2)
+        band = max(120, int(width * int(self.v_pside.get()) / 100))
+        band += band % 2                                      # even width keeps yuv420p video happy
+        lines = wrap_text(prompt, size, band - 2 * margin, self.v_font.get().strip())
+        mx = int(self.v_pmax.get())
+        if mx and len(lines) > mx:
+            lines = lines[:mx]
+            lines[-1] = lines[-1][: max(1, len(lines[-1]) - 1)] + "…"
+        parts = [f"pad=iw+{band}:ih:{band if left else 0}:0:color=0x111111"]
+        common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}",
+                  f"x={margin}" if left else f"x=w-{band}+{margin}"]
+        if self.v_border.get() > 0:
+            common += [f"borderw={max(1, int(self.v_border.get()) - 1)}", "bordercolor=black@0.85"]
+        if self.v_font.get().strip():
+            common.append(f"fontfile='{ff_path(self.v_font.get().strip())}'")
+        for i, line in enumerate(lines):
+            tf = self.tmpdir / f"prompt_{tag}_{i}.txt"
+            tf.write_text(line, encoding="utf-8")
+            parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common, f"y={margin + i * pitch}"]))
+        return ",".join(parts), band, "left" if left else "right"
+
     def full_filter(self, video: Path, lines: list[str], tag: str, width: int) -> str:
-        band_f, band, top = self.prompt_band(video, width, tag)
-        tag_f = self.filter_for(lines, tag, shift=band if top else 0, bottom_gap=0 if top else band) if lines else ""
+        band_f, band, where = self.prompt_band(video, width, tag)
+        if where in ("left", "right"):                       # keep the tag on the picture, not on the side band
+            tag_f = self.filter_for(lines, tag, xshift=band if where == "left" else 0,
+                                    xgap=band if where == "right" else 0) if lines else ""
+        else:
+            top = where is True
+            tag_f = self.filter_for(lines, tag, shift=band if top else 0, bottom_gap=0 if top else band) if lines else ""
         return ",".join(x for x in (band_f, tag_f) if x) or "null"
 
-    def filter_for(self, lines: list[str], tag: str, shift: int = 0, bottom_gap: int = 0) -> str:
+    def filter_for(self, lines: list[str], tag: str, shift: int = 0, bottom_gap: int = 0,
+                   xshift: int = 0, xgap: int = 0) -> str:
         """One drawtext per line: line pitch = font size × 行距, independent of the font's own metrics.
         shift / bottom_gap keep the tag on the picture when a prompt band was added above / below."""
         size = int(self.v_size.get())
@@ -486,7 +544,7 @@ class App(tk.Tk):
         pos = self.v_pos.get()
         mx, my, n = int(self.v_x.get()), int(self.v_y.get()), len(lines)
         my_top, my_bot = my + shift, my + bottom_gap
-        x_expr = f"w-text_w-{mx}" if pos.startswith("右") else str(mx)
+        x_expr = f"w-text_w-{mx + xgap}" if pos.startswith("右") else str(mx + xshift)
         common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={x_expr}"]
         if self.v_font.get().strip():
             common.append(f"fontfile='{ff_path(self.v_font.get().strip())}'")
@@ -546,7 +604,7 @@ class App(tk.Tk):
         sel = [self.files[i] for i in self.lst.curselection()]
         targets = list(self.files) if all_files else sel
         if not targets:
-            messagebox.showinfo("提示", "請先加入並選取影片")
+            messagebox.showinfo("提示", "請先加入並選取影片或圖片")
             return
         # 只輸出單支時套用手動修改的文字；多支時每支依自己的 JSON 產生
         manual = self.lines_now() if (not all_files and len(targets) == 1) else None
@@ -607,6 +665,7 @@ class App(tk.Tk):
                 "show_lora": self.v_show_lora, "show_seed": self.v_show_seed, "show_time": self.v_show_time,
                 "show_version": self.v_show_ver, "prompt_position": self.v_prompt_pos, "prompt_size": self.v_psize,
                 "prompt_max_lines": self.v_pmax, "prompt_box_alpha": self.v_palpha, "prompt_extend": self.v_pextend,
+                "prompt_side_width": self.v_pside,
                 "encoder": self.v_encoder,
                 "crf": self.v_crf, "suffix": self.v_suffix, "outdir": self.v_outdir}
 

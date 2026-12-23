@@ -21,7 +21,7 @@ def build(parent, app):
     bar.pack(fill="x")
     form = ModeForm(parent, app, "remake")
     form.pack(fill="both", expand=True)
-    ttk.Label(bar, text=t("rm_edit_flow"), foreground="#666").pack(side="left")
+    ttk.Label(bar, text=t("rm_edit_flow"), foreground="#666", wraplength=820, justify="left").pack(side="left")
 
     def grab(send_to_image: bool):
         guide = form.widgets["guide"].get()
