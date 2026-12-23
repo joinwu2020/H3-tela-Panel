@@ -326,6 +326,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ## 版本紀錄
 
 ### 20261224
+- 新增外掛 `plugins/prompt_subtitle_burner.pyw`（獨立工具，「工具」分頁啟動）：提示詞台詞轉 SRT、Whisper 對齊、AI 修正 / 翻譯、FFmpeg 燒錄字幕；Whisper 需另外 `pip install faster-whisper`
 - 介面：主模型、LoRA、RefMod 下拉選單改為固定寬度，採樣預設依最長選項加寬；欄位說明緊貼欄位並自動換行
 - Viggle Remake edit 的提示詞優化改為重寫成單段英文指令，不再混雜原文
 - 外掛 tela_model_tag：提示詞可放在畫面左側 / 右側（影片與圖片皆可，加寬畫布不蓋住畫面，側欄寬度可調）；左側設定欄可捲動，滑桿可直接輸入數值
