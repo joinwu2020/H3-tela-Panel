@@ -161,6 +161,7 @@ class App(tk.Tk):
         self.title("Tela 影片 / 圖片模型標籤")
         self.geometry("1200x900")
         self.files: list[Path] = []
+        self.folder: Path | None = None             # last loaded folder (重新整理 rescans it)
         self.preview_img = None
         self.tmpdir = Path(tempfile.mkdtemp(prefix="tela_tag_"))
         self._preview_job = None
@@ -229,12 +230,16 @@ class App(tk.Tk):
 
         bar = ttk.Frame(left)
         bar.pack(fill="x")
-        ttk.Button(bar, text="加入影片 / 圖片", command=self.add_files).pack(side="left")
-        ttk.Button(bar, text="加入資料夾", command=self.add_folder).pack(side="left", padx=4)
-        ttk.Button(bar, text="移除選取", command=self.remove_selected).pack(side="left")
-        ttk.Button(bar, text="清空", command=self.clear_files).pack(side="left", padx=4)
+        ttk.Label(bar, text="加入").grid(row=0, column=0, padx=(0, 6))
+        for c, (text, cmd) in enumerate((("檔案", self.add_files), ("資料夾", self.add_folder),
+                                         ("重新整理", self.refresh_folder), ("移除", self.remove_selected),
+                                         ("清空", self.clear_files)), 1):
+            ttk.Button(bar, text=text, width=8, command=cmd).grid(row=0, column=c, sticky="ew", padx=(0, 4))
+            bar.columnconfigure(c, weight=1, uniform="b")
         self.lst = tk.Listbox(left, width=46, height=8, exportselection=False, selectmode="extended")
-        self.lst.pack(fill="x", pady=6)
+        self.lst.pack(fill="x", pady=(6, 2))
+        self.folder_lbl = ttk.Label(left, text="（尚未載入資料夾）", foreground="#888", wraplength=430, justify="left")
+        self.folder_lbl.pack(anchor="w", pady=(0, 6))
         self.lst.bind("<<ListboxSelect>>", lambda e: self.load_selected())
         self.lst.bind("<Delete>", lambda e: self.remove_selected())
 
@@ -351,13 +356,13 @@ class App(tk.Tk):
         ttk.Spinbox(f, from_=lo, to=hi, increment=res, textvariable=var, width=6).pack(side="left", padx=4)
 
     # ---------------- files ----------------
-    def add_paths(self, paths) -> None:
+    def add_paths(self, paths, select: bool = True) -> None:
         for p in paths:
             p = Path(p)
             if p.suffix.lower() in MEDIA_EXTS and p not in self.files and not p.stem.endswith(self.v_suffix.get() or "\0"):
                 self.files.append(p)
                 self.lst.insert("end", ("✓ " if meta_for(p) else "✗ ") + p.name)
-        if self.files and not self.lst.curselection():
+        if select and self.files and not self.lst.curselection():
             self.lst.selection_set(0)
             self.load_selected()
 
@@ -367,9 +372,54 @@ class App(tk.Tk):
                                                               ("圖片", "*.png *.jpg *.jpeg *.webp")]))
 
     def add_folder(self) -> None:
-        d = filedialog.askdirectory()
+        d = filedialog.askdirectory(initialdir=str(self.folder) if self.folder else None)
         if d:
-            self.add_paths(sorted(Path(d).iterdir()))
+            self.load_folder(Path(d))
+
+    def load_folder(self, d: Path) -> None:
+        """Load a folder: replaces the old list instead of adding to it."""
+        try:
+            items = sorted(d.iterdir())
+        except OSError as e:
+            messagebox.showerror("讀取資料夾失敗", str(e))
+            return
+        self.clear_files()
+        self.folder = d
+        self.folder_lbl.configure(text=str(d))
+        self.add_paths(items)
+        self.folder_lbl.configure(text=f"{d}（{len(self.files)} 個）")
+
+    def refresh_folder(self) -> None:
+        """Rescan the folder: new files appear, deleted ones go, ✓/✗ is updated. Files added by hand from
+        elsewhere stay; the selection and hand-edited tag text are kept."""
+        if not self.folder and not self.files:
+            self.status.configure(text="請先載入資料夾", foreground="#c00")
+            return
+        try:
+            items = sorted(self.folder.iterdir()) if self.folder else []
+        except OSError as e:
+            messagebox.showerror("讀取資料夾失敗", str(e))
+            return
+        old = list(self.files)
+        selected = {self.files[i] for i in self.lst.curselection()}
+        cur = self.current()
+        extra = [p for p in old if p.parent != self.folder and p.is_file()]
+        self.files.clear()
+        self.lst.delete(0, "end")
+        self.add_paths([*items, *extra], select=False)
+        for i, p in enumerate(self.files):
+            if p in selected:
+                self.lst.selection_set(i)
+        if not self.files:
+            self._show_empty()
+        elif self.current() != cur or cur is None:
+            if not self.lst.curselection():
+                self.lst.selection_set(0)
+            self.load_selected()
+        elif not self.txt.edit_modified():
+            self.load_selected()                        # same file: re-read its JSON unless the text was edited
+        new, gone = len(set(self.files) - set(old)), len(set(old) - set(self.files))
+        self.folder_lbl.configure(text=f"{self.folder or '手動加入的檔案'}（{len(self.files)} 個，新增 {new}，移除 {gone}）")
 
     def remove_selected(self) -> None:
         sel = list(self.lst.curselection())
@@ -382,16 +432,20 @@ class App(tk.Tk):
             self.lst.selection_set(min(sel[0], len(self.files) - 1))
             self.load_selected()
         else:
-            self.preview_img = None
-            self.canvas.configure(image="", text="加入 Tela 輸出影片（同資料夾需有 .meta.json）")
-            self.txt.delete("1.0", "end")
+            self._show_empty()
 
     def clear_files(self) -> None:
         self.files.clear()
         self.lst.delete(0, "end")
+        self.folder = None
+        self.folder_lbl.configure(text="（尚未載入資料夾）")
+        self._show_empty()
+
+    def _show_empty(self) -> None:
         self.preview_img = None
-        self.canvas.configure(image="", text="加入 Tela 輸出影片（同資料夾需有 .meta.json）")
+        self.canvas.configure(image="", text="加入 Tela 輸出影片或圖片（同資料夾需有 .meta.json）")
         self.txt.delete("1.0", "end")
+        self.txt.edit_modified(False)
 
     def current(self) -> Path | None:
         sel = self.lst.curselection()
@@ -594,6 +648,8 @@ class App(tk.Tk):
     def _show_preview(self, out: Path, err: str) -> None:
         if err or not out.is_file():
             self.status.configure(text="預覽失敗：" + (err[-300:] or "ffmpeg 無輸出"), foreground="#c00")
+            return
+        if not self.files:                              # list was cleared while ffmpeg ran
             return
         self.preview_img = tk.PhotoImage(file=str(out))
         self.canvas.configure(image=self.preview_img, text="")
