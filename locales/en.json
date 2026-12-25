@@ -480,5 +480,8 @@
   "h_fl_side": "ratio auto: shape of the first frame with this short side",
   "h_ref_audio": "forced = keep the sound of the reference video / audio; without either it becomes generate",
   "cmd_note_seed": "Random seed: shown as 0 here, drawn when the job is queued, as is the output file name.",
-  "cmd_note_audio": "Audio is set to forced, but there is no reference video or audio, so the command uses --audio generate."
+  "cmd_note_audio": "Audio is set to forced, but there is no reference video or audio, so the command uses --audio generate.",
+  "h_remake_window": "auto = windows above 15 s (226 frames ≈ 9.4 s each up to 0.7 MP, 141 at 0.98 MP); same prompt, seed and size in every window; off = no windows; number = frames per window for any clip longer than that, also below 15 s (saves VRAM at high resolution)",
+  "cmd_note_window": "Context windows: {s} s in {n} windows of {w} frames, overlap 22, with the same prompt, seed and size ({z}) in every window.",
+  "cmd_note_window_pins": "With windows tela only accepts keyframe-until 0: pinned pictures act on every step and the value in the form is not used."
 }

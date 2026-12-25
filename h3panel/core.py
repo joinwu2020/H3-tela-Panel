@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261225"
+PANEL_VERSION = "20261225-1"
 import hashlib
 import json
 import os
@@ -528,7 +528,8 @@ MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
     {"key": "char_type", "type": "combo", "options": ["realistic", "anime", "cartoon_3d"], "default": "realistic"},
     {"key": "prompt_style", "type": "combo", "options": ["concise", "h3_6section"], "default": "concise"},
     {"key": "start", "type": "float", "default": 0, "min": 0, "max": 3600},
-    {"key": "seconds", "type": "float", "default": 0, "min": 0, "max": 60},
+    {"key": "seconds", "type": "float", "default": 0, "min": 0, "max": 600},
+    {"key": "window", "type": "combo", "options": ["auto", "off", "124", "141", "226", "294", "362"], "default": "auto"},
     {"key": "ratio", "type": "combo", "options": ["auto", "16:9", "9:16", "4:3", "3:4", "1:1"], "default": "auto"},
     {"key": "out_mp", "type": "combo", "options": ["0.38", "0.5", "0.57", "0.7", "0.98"], "default": "0.57"},
     {"key": "guide_mp", "type": "combo", "options": ["auto", "0.28", "0.38", "0.46", "1:1"], "default": "auto"},
@@ -882,6 +883,26 @@ def _spectral_ok(plan: dict, mode: str) -> bool:
     return not any(str(o).startswith(("denoise=", "keyframe-until=")) for o in r.get("options", []))
 
 
+def remake_window(choice: Any, frames: int, mp: float = 0.57) -> int:
+    """Viggle context window in frames, 0 = one pass. auto = one pass up to 15 s (362 frames), then
+    226 frames (9.4 s), or 141 (5.9 s) above 0.75 MP to keep each window's VRAM in check."""
+    c = str(choice or "auto")
+    n = _grid_up(frames)
+    if c == "auto":
+        return (141 if mp > 0.75 else 226) if n > 362 else 0
+    return int(c) if c.isdigit() and n > int(c) else 0
+
+
+def window_count(frames: int, win: int, overlap: int = 22) -> int:
+    """Number of tela windows (same arithmetic as plan_windows: 17 frames = 5 latent steps)."""
+    lat = lambda f: (f - 5) // 17 * 5 + 2  # noqa: E731
+    total, w = lat(_grid_up(frames)), lat(win)
+    if not win or total <= w:
+        return 1
+    stride = (w - max(5, round(overlap * 5 / 17)) + 2) // 5 * 5
+    return len(range(0, total - w, stride)) + 1
+
+
 def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed: int) -> dict[str, Any]:
     """Validate a form and turn it into {profile, req}.
 
@@ -1042,7 +1063,15 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         req["refs"] = [f"{g}:{gm}mp" if gm else g] + [A(p) for p in pics] + ([prep["frame0"]] if auto_frame else [])
         req["refmods"] = rms
         opts = ["remake=on", "knots=" + (K_REMAKE_EDIT if edit else K_REMAKE_SWAP)]
-        if pins:
+        # long guides: tela slices the guide, its sound and the target per window and repeats the one prompt in each
+        win = remake_window(v.get("window"), frames, out_mp)
+        if win:
+            # edit invents content the guide does not have → sequential warm-up carries it over the seams;
+            # swap follows the guide closely → tela's own default for guided clips
+            req.update(window_frames=win, window_overlap=22, window_blend="warmup:4:5" if edit else "average")
+        if pins and win:
+            opts += ["pins=" + ",".join(pins), "keyframe-until=0"]      # > 0 is refused with windows
+        elif pins:
             ku = max(0.0, min(1.0, float(v.get("keyframe_until") if v.get("keyframe_until") not in ("", None) else 0.9)))
             opts += ["pins=" + ",".join(pins), f"keyframe-until={ku:g}"]
         req["options"] = opts
@@ -2141,6 +2170,10 @@ class Queue:
         if "--metadata" in cmd and str(self.s.get("metadata") or "embed") not in ("sidecar", "none"):
             emit("— 提示詞過長，中繼資料改存同名 .json（寫進影片會超過 Windows 命令列上限）—")
         exe = Path(cmd[0])
+        rq = job["plan"]["req"]
+        if job["mode"] == "remake" and rq.get("window_frames"):
+            emit(f"— 長片分窗：{rq['frames']} 幀 → {window_count(rq['frames'], rq['window_frames'])} 窗 × "
+                 f"{rq['window_frames']} 幀，每窗同一段提示詞、同一個 seed（{rq.get('seed')}）、同一解析度 {rq['size']} —")
         env = tela_env()
         pmode = str(self.s.get("preview", "on"))
         pmode = "on" if pmode in ("True", "true") else pmode

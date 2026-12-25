@@ -1072,6 +1072,14 @@ class ModeForm(ttk.Frame):
             notes.append(self.t("cmd_note_seed"))
         if v.get("audio") == "forced" and plan["req"].get("audio") == "generate":
             notes.append(self.t("cmd_note_audio"))
+        if self.mode == "remake":
+            rq = plan["req"]
+            if rq.get("window_frames"):
+                notes.append(self.t("cmd_note_window").format(
+                    s=f"{rq['frames'] / core.FPS:.1f}", n=core.window_count(rq["frames"], rq["window_frames"]),
+                    w=rq["window_frames"], z=rq["size"]))
+                if any(o.startswith("pins=") for o in rq.get("options", [])):
+                    notes.append(self.t("cmd_note_window_pins"))
         if notes:
             text += "\n\n" + "\n".join("※ " + n for n in notes)
         self.app.show_text(self.t("show_cmd"), text)

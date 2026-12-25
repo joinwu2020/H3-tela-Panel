@@ -480,5 +480,8 @@
   "h_fl_side": "比例 auto 时：按首帧的长宽比，套用这个短边",
   "h_ref_audio": "forced = 沿用参考视频／音频的原声；两者都没给时没有原声可用，会自动改成 generate（AI 生成）",
   "cmd_note_seed": "seed 设为随机：这里显示 0，加入队列时才抽号；输出文件名也在那时决定。",
-  "cmd_note_audio": "声音选了 forced，但没有参考视频或参考音频，所以指令是 --audio generate。"
+  "cmd_note_audio": "声音选了 forced，但没有参考视频或参考音频，所以指令是 --audio generate。",
+  "h_remake_window": "auto = 超过 15 秒自动分窗：0.7MP 以下每窗 226 帧（9.4 秒），0.98MP 用 141 帧（5.9 秒）；各窗共用提示词、seed、分辨率；off = 不分窗；数字 = 每窗帧数，不受 15 秒限制，视频比窗长就分（短片跑高分辨率时可省 VRAM）",
+  "cmd_note_window": "长片分窗：{s} 秒分成 {n} 窗，每窗 {w} 帧、重叠 22 帧，各窗共用同一段提示词、同一个 seed 和同一分辨率（{z}）。",
+  "cmd_note_window_pins": "分窗时 tela 只接受 keyframe-until 0：锚定图会作用到整个流程，界面填的值不套用。"
 }
