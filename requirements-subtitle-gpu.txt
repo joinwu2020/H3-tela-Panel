@@ -1,0 +1,4 @@
+# NVIDIA DLLs for Whisper on the GPU (about 1.2 GB download).
+# cuDNN must match the cudnn64_9.dll bundled in ctranslate2 4.9.4 (9.10.2.21): change both together.
+nvidia-cublas-cu12>=12.8,<13
+nvidia-cudnn-cu12==9.10.2.21

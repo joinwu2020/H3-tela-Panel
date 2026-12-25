@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261224"
+PANEL_VERSION = "20261225"
 import hashlib
 import json
 import os
@@ -395,6 +395,25 @@ def video_size(ratio: str, side: int) -> str:
     ar = ratio_value(ratio)
     w, h = (snap32(side * ar), side) if ar >= 1 else (side, snap32(side / ar))
     return f"{w}x{h}"
+
+
+def auto_size(srcs: list[str], side: int, s: "Settings | None" = None) -> str:
+    """ratio=auto: keep the shape of the first readable reference and put the chosen short side on it."""
+    for p in srcs:
+        w = h = 0
+        if p and Path(p).is_file():
+            try:                                       # pictures: PIL knows the EXIF rotation of phone photos
+                from PIL import Image, ImageOps
+                with Image.open(p) as im:
+                    w, h = ImageOps.exif_transpose(im).size
+            except Exception:  # noqa: BLE001 - no PIL, or a video
+                m = probe_video(p, s)
+                w, h = m["w"], m["h"]
+        if w and h:
+            ar = min(3.0, max(1 / 3, w / h))
+            a, b = (snap32(side * ar), snap32(side)) if ar >= 1 else (snap32(side), snap32(side / ar))
+            return f"{a}x{b}"
+    return f"{side * side * 16 / 9 / 1e6:.2f}mp"       # unreadable: same pixel count as 16:9 at this short side
 
 
 def image_size(ratio: str, mp: float) -> str:
@@ -1052,8 +1071,10 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         ratio = v.get("ratio") or "16:9"
         if ratio != "auto":
             req["size"] = video_size(ratio, int(v.get("side") or 736))
-        elif mode == "ref" and not v.get("extend"):
-            req["size"] = "0.92mp"                  # with --extend and no size tela inherits the clip geometry
+        elif not v.get("extend"):                   # with --extend and no size tela inherits the clip geometry
+            srcs = [v.get("first"), v.get("last")] if mode == "fl" else [v.get("video"), *(v.get("pics") or [])]
+            if any(srcs) or mode == "ref":
+                req["size"] = auto_size([x for x in srcs if x], int(v.get("side") or 736), s)
         audio = v.get("audio") or "generate"
         if mode == "fl":
             if not (v.get("first") or v.get("last")):
@@ -1100,6 +1121,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
             if is_unpruned(ck):
                 raise JobError("err_cn_unpruned")
             req["controlnet"] = A(v["controlnet"]) + ":" + ":".join(f"{x:g}" for x in st)
+            req["control"] = A(v["control"])
         if v.get("extend"):
             if not Path(v["extend"]).is_file():
                 raise JobError("err_ext_file")
@@ -1113,7 +1135,6 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
             if v.get("extend_soft"):
                 ext += ":soft"
             req["extend"] = ext
-            req["control"] = A(v["control"])
     if v.get("prompt_neg") and float(req.get("cfg", 1)) > 1:
         req["prompt_neg"] = v["prompt_neg"]
     req["out"] = str(out_path)
@@ -1270,6 +1291,39 @@ def _profile_flags(pr: dict[str, Any]) -> list[str]:
     return f + list(pr["extra"])
 
 
+EMBED_LIMIT = 26000        # Windows caps a command line at 32767 characters; the rest is headroom for ffmpeg's own flags
+
+
+def embed_too_long(cmd: list[str], prompt: str, out: str) -> bool:
+    """--metadata embed passes the whole prompt + options to ffmpeg as ONE command-line argument
+    (-metadata comment=<json>). A long multi-window prompt overflows the Windows limit, ffmpeg cannot start
+    and the finished render is lost (CreateProcessW win32 error 206). PNG etc. are written without ffmpeg."""
+    if os.name != "nt" or Path(out).suffix.lower() == ".png":
+        return False
+    blob = json.dumps({"prompt": prompt, "options": cmd}, ensure_ascii=False)
+    return len(subprocess.list2cmdline([blob]).encode("utf-16-le")) // 2 > EMBED_LIMIT
+
+
+_ERR_LINE = re.compile(r"^tela:(?!\s*warning)|error|failed|cannot|invalid|not found|requires", re.I)
+
+
+def failure_text(rc: int, tail: list[str], hud: list[str]) -> str:
+    """Readable job error: the real error lines first, then the end of the log, then the preview status rows."""
+    errs = list(dict.fromkeys(t for t in tail if _ERR_LINE.search(t)))[-6:]
+    code = f"exit {rc}" + (f" (0x{rc & 0xFFFFFFFF:08X})" if rc < 0 or rc > 255 else "")
+    parts = [f"tela {code}"] + errs
+    if any("win32 error 206" in t for t in errs):
+        parts.append("→ Windows 命令列過長：提示詞太長，無法寫進影片中繼資料。設定 → 輸出中繼資料 請改 sidecar 或 none。")
+    if not errs:
+        parts.append("（tela 沒有輸出錯誤訊息）")
+    rest = [t for t in tail if t not in errs][-12:]
+    if rest:
+        parts += ["", "--- log ---"] + rest
+    if hud:
+        parts += ["", "--- preview ---"] + hud[-6:]
+    return "\n".join(parts)
+
+
 def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     """One-shot `tela render` (reloads the model every job)."""
     r, pr = plan["req"], plan["profile"]
@@ -1309,13 +1363,15 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     for k in ("dub", "extend", "guidance", "slg", "snapback"):
         if r.get(k):
             cmd += ["--" + k, r[k]]
-    md = str(s.get("metadata") or "embed")
-    if md in ("sidecar", "none"):
-        cmd += ["--metadata", md]
     cmd += video_flags(s, r)
     cg = str(s.get("cuda_graph") or "off")
     if cg in ("on", "auto"):
         cmd += ["--cuda-graph", cg]
+    md = str(s.get("metadata") or "embed")
+    if md not in ("sidecar", "none") and embed_too_long(cmd, r["prompt"], r["out"]):
+        md = "sidecar"
+    if md in ("sidecar", "none"):
+        cmd += ["--metadata", md]
     return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
 
 
@@ -2082,6 +2138,8 @@ class Queue:
                 f = pdir / f"{job['id']}{flag.replace('--', '_')}.txt"
                 f.write_text(cmd[i], encoding="utf-8")
                 cmd[i] = "@" + ascii_path(str(f), self.s)
+        if "--metadata" in cmd and str(self.s.get("metadata") or "embed") not in ("sidecar", "none"):
+            emit("— 提示詞過長，中繼資料改存同名 .json（寫進影片會超過 Windows 命令列上限）—")
         exe = Path(cmd[0])
         env = tela_env()
         pmode = str(self.s.get("preview", "on"))
@@ -2107,9 +2165,10 @@ class Queue:
         self.proc = None
         if rc != 0 and not job.get("cancel"):
             hud_txt = [t for t in job.pop("_hud_text", []) if t not in tail]
-            for t in hud_txt:
-                emit(t)
-            job["error"] = "\n".join(tail[-12:]) or f"exit {rc}"
+            job["error"] = failure_text(rc, tail, hud_txt)
+            for t in job["error"].splitlines():
+                if t.strip() and t not in tail:
+                    self.on_event("log", {"id": job["id"], "line": t})
         if preview:
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
                            "rows": PREVIEW_LAST.get("rows", []), "state": "cancelled" if job.get("cancel") else ("failed" if rc else "done"),
@@ -2232,6 +2291,9 @@ class Queue:
                 out = Path(job["out"])
                 if job["render_to"] != job["out"] and Path(job["render_to"]).is_file():
                     shutil.move(job["render_to"], out)
+                    side = Path(job["render_to"]).with_suffix(".json")       # --metadata sidecar
+                    if side.is_file():
+                        shutil.move(str(side), out.with_suffix(".json"))
                 if job.get("cancel"):
                     job["status"] = "cancelled"
                 elif out.is_file() and not job.get("error"):

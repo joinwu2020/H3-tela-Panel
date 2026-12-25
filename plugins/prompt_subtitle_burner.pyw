@@ -43,11 +43,12 @@ def default_tool(name):
 
 
 def add_cuda_dll_dirs():
-    """讓 ctranslate2 找得到放在 EXE 旁邊的 cuBLAS / cuDNN DLL"""
+    """讓 ctranslate2 找得到 cuBLAS / cuDNN DLL：本檔旁邊、cuda 資料夾，或 pip 裝的 nvidia-*-cu12"""
     if os.name != "nt" or not hasattr(os, "add_dll_directory"):
         return
-    for d in (APP_DIR, os.path.join(APP_DIR, "cuda")):
-        if os.path.isdir(d):
+    pip_dirs = [os.path.join(p, "nvidia", lib, "bin") for p in sys.path if p for lib in ("cublas", "cudnn")]
+    for d in (APP_DIR, os.path.join(APP_DIR, "cuda"), *pip_dirs):
+        if os.path.isdir(d) and d not in os.environ.get("PATH", "").split(os.pathsep):
             try:
                 os.add_dll_directory(d)
             except OSError:
@@ -423,11 +424,91 @@ def align_subs(subs, asr, pad_end=0.25, min_ratio=0.3):
 
 
 # ---------------------------------------------------------------- UI
+class ScrollPane(ttk.Frame):
+    """可捲動面板：空間足夠時內容撐滿；高度 / 寬度不足時自動出現垂直 / 水平捲軸。內容放在 .body"""
+
+    def __init__(self, parent, padding=8):
+        super().__init__(parent)
+        self.cv = tk.Canvas(self, highlightthickness=0, borderwidth=0, yscrollincrement=20, xscrollincrement=20)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.cv.yview)
+        self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self.cv.xview)
+        self.cv.configure(yscrollcommand=self.vsb.set, xscrollcommand=self.hsb.set)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.cv.grid(row=0, column=0, sticky="nsew")
+        self.body = ttk.Frame(self.cv, padding=padding)
+        self._win = self.cv.create_window(0, 0, window=self.body, anchor="nw")
+        self._job = None
+        self.bind("<Configure>", self._later)
+        self.body.bind("<Configure>", self._later)
+        for ev in ("<MouseWheel>", "<Shift-MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(ev, self._wheel, add="+")
+        for cls in ("TCombobox", "TSpinbox"):          # 捲動面板時不要誤改到下拉選單 / 數值
+            for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.unbind_class(cls, ev)
+
+    def fit_request(self):
+        """以內容寬度當成面板的初始寬度（內容建立完後呼叫一次）"""
+        self.body.update_idletasks()
+        self.cv.configure(width=self.body.winfo_reqwidth(), height=1)
+
+    def place_sash(self, pw, other_min):
+        """開啟時讓左欄剛好放得下內容；視窗太窄就留 other_min 給右側，左欄改用水平捲軸"""
+        want = self.body.winfo_reqwidth() + self.vsb.winfo_reqwidth()
+        now = self.winfo_width()
+        if now < want:
+            pw.sashpos(0, max(now, min(want, pw.winfo_width() - other_min)))
+
+    def _later(self, _e=None):
+        if self._job is None:
+            self._job = self.after_idle(self._layout)
+
+    def _layout(self):
+        self._job = None
+        w, h = self.winfo_width(), self.winfo_height()
+        if w <= 1 or h <= 1:
+            return
+        rw, rh = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        bw, bh = self.vsb.winfo_reqwidth(), self.hsb.winfo_reqheight()
+        need_v = rh > h
+        need_h = rw > w - (bw if need_v else 0)
+        need_v = rh > h - (bh if need_h else 0)
+        for bar, need, pos in ((self.vsb, need_v, dict(row=0, column=1, sticky="ns")),
+                               (self.hsb, need_h, dict(row=1, column=0, sticky="ew"))):
+            if need and not bar.winfo_manager():
+                bar.grid(**pos)
+            elif not need and bar.winfo_manager():
+                bar.grid_remove()
+        iw = max(rw, w - (bw if need_v else 0))
+        ih = max(rh, h - (bh if need_h else 0))
+        self.cv.itemconfigure(self._win, width=iw, height=ih)
+        self.cv.configure(scrollregion=(0, 0, iw, ih))
+        if not need_v:
+            self.cv.yview_moveto(0)
+        if not need_h:
+            self.cv.xview_moveto(0)
+
+    def _wheel(self, e):
+        try:
+            w = self.winfo_containing(e.x_root, e.y_root)
+        except (KeyError, tk.TclError):                # 下拉選單的彈出清單
+            return
+        if w is None or not (str(w) + ".").startswith(str(self.cv) + "."):
+            return
+        if w.winfo_class() in ("Text", "Listbox") and w.yview() != (0.0, 1.0):
+            return                                     # 文字框 / 清單自己還能捲
+        up = getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4
+        bar, view = (self.hsb, self.cv.xview_scroll) if e.state & 1 else (self.vsb, self.cv.yview_scroll)
+        if bar.winfo_manager():
+            view(-3 if up else 3, "units")
+
+
 class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("提示詞 → 字幕燒錄 (FFmpeg + Whisper)")
         self._fit_geometry("1400x860")
+        self.minsize(420, 300)
         self.tmpdir = tempfile.mkdtemp(prefix="subprev_")
         self.whisper_model = None
         self.whisper_key = None
@@ -443,10 +524,10 @@ class App(tk.Tk):
     def _build(self):
         pw = ttk.PanedWindow(self, orient="horizontal")
         pw.pack(fill="both", expand=True)
-        f = ttk.Frame(pw, padding=8)
-        right = ttk.Frame(pw, padding=8)
-        pw.add(f, weight=3)
-        pw.add(right, weight=2)
+        self.left_pane, self.right_pane = ScrollPane(pw), ScrollPane(pw)
+        f, right = self.left_pane.body, self.right_pane.body
+        pw.add(self.left_pane, weight=3)
+        pw.add(self.right_pane, weight=2)
 
         row = ttk.Frame(f); row.pack(fill="x")
         ttk.Label(row, text="影片：").pack(side="left")
@@ -586,7 +667,7 @@ class App(tk.Tk):
 
         # ---- 右側預覽
         ttk.Label(right, text="畫面預覽（雙擊左側字幕時間可跳轉）").pack(anchor="w")
-        self.view = tk.Frame(right, background="#222")
+        self.view = tk.Frame(right, background="#222", width=320, height=200)
         self.view.pack(fill="both", expand=True)
         self.view.pack_propagate(False)
         self.canvas = tk.Label(self.view, background="#222")
@@ -605,8 +686,11 @@ class App(tk.Tk):
         ttk.Button(pr, text="預覽此幀", command=self.render_frame).pack(side="left", padx=6)
         ttk.Button(pr, text="▶ ffplay 播放", command=self.play).pack(side="left")
         ttk.Label(right, text="ASR 辨識結果（參考）：").pack(anchor="w", pady=(8, 0))
-        self.asr_box = scrolledtext.ScrolledText(right, height=6, wrap="word")
+        self.asr_box = scrolledtext.ScrolledText(right, height=6, width=40, wrap="word")
         self.asr_box.pack(fill="x")
+        self.left_pane.fit_request()
+        self.after(80, lambda: self.left_pane.place_sash(pw, 380))
+        self.right_pane.fit_request()
 
     # ---------- 小工具
     def _fit_geometry(self, geo):
@@ -730,8 +814,8 @@ class App(tk.Tk):
         try:
             from faster_whisper import WhisperModel
         except ImportError:
-            raise RuntimeError("這個版本沒有包含 faster-whisper（輕量版）。\n"
-                               "請改用完整版 EXE，或以 Python 執行並 pip install faster-whisper")
+            raise RuntimeError("沒有安裝 faster-whisper。\n"
+                               "請執行 H3 Panel 資料夾的「安裝環境.bat」，並在詢問 Whisper 套件時選擇安裝。")
         key = (self.w_model.get(), self.w_device.get())
         if self.whisper_model is None or self.whisper_key != key:
             ct = "float16" if key[1] == "cuda" else "int8"
@@ -744,6 +828,13 @@ class App(tk.Tk):
                                               download_root=MODEL_DIR)
             self.whisper_key = key
         return self.whisper_model
+
+    @staticmethod
+    def _whisper_err(e):
+        msg = str(e)
+        if re.search(r"cublas|cudnn|cuda", msg, re.I):
+            msg += "\n\nGPU 用的 DLL 沒裝好：重新執行「安裝環境.bat」安裝，或把裝置改成 cpu。"
+        return msg
 
     def _fail(self, title, err):
         self.after(0, lambda: (self.status.set(title), messagebox.showerror(title, err)))
@@ -763,7 +854,7 @@ class App(tk.Tk):
             subs, raw, lang = whisper_to_subs(self._get_model(), video, hint, max_chars=max_chars,
                                               to_trad=to_trad)
         except Exception as e:
-            self._fail("Whisper 失敗", str(e)); return
+            self._fail("Whisper 失敗", self._whisper_err(e)); return
         if to_trad and not _S2T:
             raw = "（未安裝 opencc，無法轉繁體）\n" + raw
 
@@ -942,7 +1033,7 @@ class App(tk.Tk):
             asr, raw = whisper_chars(self._get_model(), video, hint)
             new, matched = align_subs(subs, asr, pad_end=self.w_pad.get())
         except Exception as e:
-            self._fail("Whisper 失敗", str(e))
+            self._fail("Whisper 失敗", self._whisper_err(e))
             return
 
         def done():

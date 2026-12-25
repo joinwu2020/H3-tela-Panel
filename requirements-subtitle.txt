@@ -1,0 +1,4 @@
+# plugins/prompt_subtitle_burner.pyw : Whisper alignment / transcription (optional)
+faster-whisper>=1.2.1
+ctranslate2==4.9.4
+opencc-python-reimplemented

@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-24
+# H3 Panel 2026-12-25
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -91,6 +91,7 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
    - 依序找本資料夾的 `python\`、`py -3`、`python`；都沒有時自動下載官方 **Python 3.12**，安裝到本資料夾 `python\`（不改系統 PATH、不影響 ComfyUI 的 Python）。
    - 找到的 Python 太舊或沒有 tkinter（例如嵌入版）時，也會自動改裝到 `python\`。
    - 安裝 `tkinterdnd2`、`numpy`、`pillow`、`requests`（官方 PyPI 失敗自動改用鏡像），最後逐一驗證。
+   - 詢問是否安裝字幕燒錄外掛的 Whisper 套件（選用；有 NVIDIA 顯卡時再問是否安裝 GPU 用的 DLL，約 1.2 GB）。已安裝過的人重跑一次就能補裝。
 3. 之後雙擊 **`啟動H3Panel.bat`** 開啟。
 
 > 批次檔刻意只用英文：cmd 會先用系統字碼頁（Big5）讀批次檔，檔案內的中文會造成指令被切壞。所有中文訊息都在 `python_env_setup.py` 裡。
@@ -246,7 +247,8 @@ H3Panel.pyw              主程式入口
 安裝環境.bat             第一次執行（純英文批次檔，呼叫 python_env_setup.py）
 啟動H3Panel.bat          之後每次開啟
 python_env_setup.py      安裝 / 檢查 Python 與套件
-requirements.txt
+requirements.txt         面板本體
+requirements-subtitle*.txt  選用：字幕燒錄外掛的 Whisper 套件 / GPU 用 DLL
 tools/get_python.ps1     沒有 Python 時下載官方安裝檔
 h3panel/
   core.py                設定、語系、模型掃描、tela 指令組裝、serve 管理、任務佇列（不含介面）
@@ -325,8 +327,18 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 
 ## 版本紀錄
 
+### 20261225
+Bug 修正
+- 比例選 auto 時短邊設定沒有作用（固定送出 `--size 0.92mp`）：改為依參考圖 / 影片（首尾幀分頁依首幀）的長寬比套用所選短邊
+- 提示詞很長時，tela 把提示詞寫進影片中繼資料可能超過 Windows 命令列上限，導致算完卻沒有檔案：過長時自動改存同名 `.json`
+- 任務失敗時，tela 的錯誤訊息會被預覽文字擠掉：改為排在最前面，並顯示結束代碼
+- ControlNet 沒有同時使用「延長」時，控制影片沒有傳給 tela
+- 「查看 tela 指令」顯示實際的輸出格式與固定 seed，並註明隨機 seed 與 forced 自動改 generate 的情況
+- 外掛 tela_model_tag、prompt_subtitle_burner：視窗大小不足時出現垂直 / 水平捲軸，視窗不超出螢幕
+- `安裝環境.bat` 可選擇安裝字幕燒錄外掛的 Whisper 套件與 GPU DLL
+
 ### 20261224
-- 新增外掛 `plugins/prompt_subtitle_burner.pyw`（獨立工具，「工具」分頁啟動）：提示詞台詞轉 SRT、Whisper 對齊、AI 修正 / 翻譯、FFmpeg 燒錄字幕；Whisper 需另外 `pip install faster-whisper`
+- 新增外掛 `plugins/prompt_subtitle_burner.pyw`（獨立工具，「工具」分頁啟動）：提示詞台詞轉 SRT、Whisper 對齊、AI 修正 / 翻譯、FFmpeg 燒錄字幕；`安裝環境.bat` 會詢問是否安裝 Whisper 套件（選用，含 GPU 用的 cuBLAS / cuDNN）
 - 介面：主模型、LoRA、RefMod 下拉選單改為固定寬度，採樣預設依最長選項加寬；欄位說明緊貼欄位並自動換行
 - Viggle Remake edit 的提示詞優化改為重寫成單段英文指令，不再混雜原文
 - 外掛 tela_model_tag：提示詞可放在畫面左側 / 右側（影片與圖片皆可，加寬畫布不蓋住畫面，側欄寬度可調）；左側設定欄可捲動，滑桿可直接輸入數值

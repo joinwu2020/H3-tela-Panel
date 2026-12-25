@@ -475,5 +475,10 @@
   "api_name_ask": "API 组合名称（例：本机 llama、GPT、Gemini、Claude）",
   "api_delete_ask": "删除 API 组合「{name}」？",
   "api_profile_hint": "可存多组，窗口最下方随时切换；下方栏位编辑的是当前这组，按「套用」保存",
-  "api_switched": "已切换 API：{name}（{url}）"
+  "api_switched": "已切换 API：{name}（{url}）",
+  "h_ref_side": "比例 auto 时：按第一个参考的长宽比，套用这个短边",
+  "h_fl_side": "比例 auto 时：按首帧的长宽比，套用这个短边",
+  "h_ref_audio": "forced = 沿用参考视频／音频的原声；两者都没给时没有原声可用，会自动改成 generate（AI 生成）",
+  "cmd_note_seed": "seed 设为随机：这里显示 0，加入队列时才抽号；输出文件名也在那时决定。",
+  "cmd_note_audio": "声音选了 forced，但没有参考视频或参考音频，所以指令是 --audio generate。"
 }

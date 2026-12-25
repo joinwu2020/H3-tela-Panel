@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import os
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -155,11 +156,91 @@ def ff_path(p: str) -> str:
     return p.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
 
 
+class ScrollPane(ttk.Frame):
+    """可捲動面板：空間足夠時內容撐滿；高度 / 寬度不足時自動出現垂直 / 水平捲軸。內容放在 .body"""
+
+    def __init__(self, parent, padding=8):
+        super().__init__(parent)
+        self.cv = tk.Canvas(self, highlightthickness=0, borderwidth=0, yscrollincrement=20, xscrollincrement=20)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.cv.yview)
+        self.hsb = ttk.Scrollbar(self, orient="horizontal", command=self.cv.xview)
+        self.cv.configure(yscrollcommand=self.vsb.set, xscrollcommand=self.hsb.set)
+        self.rowconfigure(0, weight=1)
+        self.columnconfigure(0, weight=1)
+        self.cv.grid(row=0, column=0, sticky="nsew")
+        self.body = ttk.Frame(self.cv, padding=padding)
+        self._win = self.cv.create_window(0, 0, window=self.body, anchor="nw")
+        self._job = None
+        self.bind("<Configure>", self._later)
+        self.body.bind("<Configure>", self._later)
+        for ev in ("<MouseWheel>", "<Shift-MouseWheel>", "<Button-4>", "<Button-5>"):
+            self.bind_all(ev, self._wheel, add="+")
+        for cls in ("TCombobox", "TSpinbox"):          # 捲動面板時不要誤改到下拉選單 / 數值
+            for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+                self.unbind_class(cls, ev)
+
+    def fit_request(self):
+        """以內容寬度當成面板的初始寬度（內容建立完後呼叫一次）"""
+        self.body.update_idletasks()
+        self.cv.configure(width=self.body.winfo_reqwidth(), height=1)
+
+    def place_sash(self, pw, other_min):
+        """開啟時讓左欄剛好放得下內容；視窗太窄就留 other_min 給右側，左欄改用水平捲軸"""
+        want = self.body.winfo_reqwidth() + self.vsb.winfo_reqwidth()
+        now = self.winfo_width()
+        if now < want:
+            pw.sashpos(0, max(now, min(want, pw.winfo_width() - other_min)))
+
+    def _later(self, _e=None):
+        if self._job is None:
+            self._job = self.after_idle(self._layout)
+
+    def _layout(self):
+        self._job = None
+        w, h = self.winfo_width(), self.winfo_height()
+        if w <= 1 or h <= 1:
+            return
+        rw, rh = self.body.winfo_reqwidth(), self.body.winfo_reqheight()
+        bw, bh = self.vsb.winfo_reqwidth(), self.hsb.winfo_reqheight()
+        need_v = rh > h
+        need_h = rw > w - (bw if need_v else 0)
+        need_v = rh > h - (bh if need_h else 0)
+        for bar, need, pos in ((self.vsb, need_v, dict(row=0, column=1, sticky="ns")),
+                               (self.hsb, need_h, dict(row=1, column=0, sticky="ew"))):
+            if need and not bar.winfo_manager():
+                bar.grid(**pos)
+            elif not need and bar.winfo_manager():
+                bar.grid_remove()
+        iw = max(rw, w - (bw if need_v else 0))
+        ih = max(rh, h - (bh if need_h else 0))
+        self.cv.itemconfigure(self._win, width=iw, height=ih)
+        self.cv.configure(scrollregion=(0, 0, iw, ih))
+        if not need_v:
+            self.cv.yview_moveto(0)
+        if not need_h:
+            self.cv.xview_moveto(0)
+
+    def _wheel(self, e):
+        try:
+            w = self.winfo_containing(e.x_root, e.y_root)
+        except (KeyError, tk.TclError):                # 下拉選單的彈出清單
+            return
+        if w is None or not (str(w) + ".").startswith(str(self.cv) + "."):
+            return
+        if w.winfo_class() in ("Text", "Listbox") and w.yview() != (0.0, 1.0):
+            return                                     # 文字框 / 清單自己還能捲
+        up = getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4
+        bar, view = (self.hsb, self.cv.xview_scroll) if e.state & 1 else (self.vsb, self.cv.yview_scroll)
+        if bar.winfo_manager():
+            view(-3 if up else 3, "units")
+
+
 class App(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("Tela 影片 / 圖片模型標籤")
-        self.geometry("1200x900")
+        self._fit_geometry("1200x900")
+        self.minsize(420, 300)
         self.files: list[Path] = []
         self.folder: Path | None = None             # last loaded folder (重新整理 rescans it)
         self.preview_img = None
@@ -207,26 +288,13 @@ class App(tk.Tk):
 
     # ---------------- UI ----------------
     def _build(self) -> None:
-        outer = ttk.Frame(self)
-        outer.pack(side="left", fill="y")
-        cv = tk.Canvas(outer, width=470, highlightthickness=0, borderwidth=0)
-        vsb = ttk.Scrollbar(outer, orient="vertical", command=cv.yview)
-        cv.configure(yscrollcommand=vsb.set)
-        cv.pack(side="left", fill="y")
-        vsb.pack(side="left", fill="y")
-        left = ttk.Frame(cv, padding=8)
-        win = cv.create_window(0, 0, window=left, anchor="nw")
-        left.bind("<Configure>", lambda e: (cv.configure(scrollregion=cv.bbox("all"), width=left.winfo_reqwidth()),
-                                            cv.itemconfigure(win, width=left.winfo_reqwidth())))
-
-        def wheel(e):
-            w = self.winfo_containing(e.x_root, e.y_root)
-            if w is not None and str(w).startswith(str(cv)) and w.winfo_class() not in ("Text", "Listbox"):
-                cv.yview_scroll(-1 if (getattr(e, "delta", 0) > 0 or getattr(e, "num", 0) == 4) else 1, "units")
-        for ev in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
-            self.bind_all(ev, wheel, add="+")
-        right = ttk.Frame(self, padding=8)
-        right.pack(side="left", fill="both", expand=True)
+        pw = ttk.PanedWindow(self, orient="horizontal")
+        pw.pack(fill="both", expand=True)
+        self.left_pane = ScrollPane(pw)
+        left = self.left_pane.body
+        right = ttk.Frame(pw, padding=8)
+        pw.add(self.left_pane, weight=0)
+        pw.add(right, weight=1)
 
         bar = ttk.Frame(left)
         bar.pack(fill="x")
@@ -330,6 +398,25 @@ class App(tk.Tk):
         self.canvas = tk.Label(right, bg="#222", text="加入 Tela 輸出影片或圖片（同資料夾需有 .meta.json）", fg="#aaa")
         self.canvas.pack(fill="both", expand=True, pady=6)
         self.canvas.bind("<Configure>", lambda e: self.schedule_preview())
+        self.left_pane.fit_request()
+        self.after(80, lambda: self.left_pane.place_sash(pw, 240))
+
+    def _fit_geometry(self, geo):
+        """套用視窗大小，但不超過目前螢幕（換螢幕 / 解析度後也不會跑到畫面外）"""
+        m = re.match(r"(\d+)x(\d+)(?:\+(-?\d+)\+(-?\d+))?$", str(geo))
+        if not m:
+            return
+        sw, sh = self.winfo_screenwidth(), self.winfo_screenheight()
+        w, h = min(int(m.group(1)), sw - 16), min(int(m.group(2)), sh - 90)  # 留標題列與工作列
+        if m.group(3) is None:
+            x, y = max(0, (sw - w) // 2), max(0, (sh - 90 - h) // 2)
+        else:
+            x, y = int(m.group(3)), int(m.group(4))
+            vx, vy = self.winfo_vrootx(), self.winfo_vrooty()  # 多螢幕的整個桌面範圍
+            vw, vh = max(sw, self.winfo_vrootwidth()), max(sh, self.winfo_vrootheight())
+            x = max(vx, min(x, vx + vw - w))
+            y = max(vy, min(y, vy + vh - 90 - h))
+        self.geometry(f"{w}x{h}+{x}+{y}")
 
     def _pump_ui(self) -> None:
         while True:
@@ -738,7 +825,7 @@ class App(tk.Tk):
                     pass
         geo = data.get("geometry")
         if geo:
-            self.geometry(geo)
+            self._fit_geometry(geo)
 
     def save_settings(self) -> None:
         data = {k: v.get() for k, v in self._setting_vars().items()}

@@ -1054,7 +1054,10 @@ class ModeForm(ttk.Frame):
     def show_cmd(self) -> None:
         s = self.app.settings
         try:
-            plan = core.build_plan(self.mode, self.values(), s, core.output_dir(s) / "preview.out", 0)
+            v = self.values()
+            seed = int(v.get("seed") if v.get("seed") not in ("", None) else -1)
+            ext = ".png" if core.MODES[self.mode].get("image") else ".mp4"
+            plan = core.build_plan(self.mode, v, s, core.output_dir(s) / f"{self.mode}_preview{ext}", max(0, seed))
         except core.JobError as e:
             return self._err(e)
         if self.app.queue.engine() == "serve":
@@ -1064,6 +1067,13 @@ class ModeForm(ttk.Frame):
                     + self.t("cmd_serve_req") + "\n" + json.dumps(plan["req"], ensure_ascii=False, indent=2))
         else:
             text = core.command_preview(core.render_command(plan, s))
+        notes = []
+        if seed < 0:
+            notes.append(self.t("cmd_note_seed"))
+        if v.get("audio") == "forced" and plan["req"].get("audio") == "generate":
+            notes.append(self.t("cmd_note_audio"))
+        if notes:
+            text += "\n\n" + "\n".join("※ " + n for n in notes)
         self.app.show_text(self.t("show_cmd"), text)
 
     def submit(self) -> None:

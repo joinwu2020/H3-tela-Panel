@@ -475,5 +475,10 @@
   "api_name_ask": "API set name (e.g. Local llama, GPT, Gemini, Claude)",
   "api_delete_ask": "Delete API set “{name}”?",
   "api_profile_hint": "Save several; switch anytime from the bottom bar. The fields below edit the selected set; Apply saves it",
-  "api_switched": "API switched: {name} ({url})"
+  "api_switched": "API switched: {name} ({url})",
+  "h_ref_side": "ratio auto: shape of the first reference with this short side",
+  "h_fl_side": "ratio auto: shape of the first frame with this short side",
+  "h_ref_audio": "forced = keep the sound of the reference video / audio; without either it becomes generate",
+  "cmd_note_seed": "Random seed: shown as 0 here, drawn when the job is queued, as is the output file name.",
+  "cmd_note_audio": "Audio is set to forced, but there is no reference video or audio, so the command uses --audio generate."
 }
