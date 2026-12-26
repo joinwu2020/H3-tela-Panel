@@ -183,9 +183,12 @@ class QueueTab(ttk.Frame):
                 if r["mode"] == "upscale":
                     self.app.queue.submit_upscale(v.get("input", ""), v.get("upscaler", "relayvsr:x2"))
                     continue
+                if r["mode"] == "decode":
+                    self.app.queue.submit_decode(v.get("files") or [], v.get("overlap", "auto"), bool(v.get("latent")))
+                    continue
                 self.app.queue.submit(r["mode"], v)
             except core.JobError as e:
-                self.app.status(self.t(str(e)))
+                self.app.status(core.error_text(self.t, e))
 
     def load_sel(self):
         r = (self._sel() or [None])[0]

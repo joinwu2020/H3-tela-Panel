@@ -12,7 +12,7 @@ TITLE_KEY = "tab_settings"
 SECTIONS = [
     ("sec_tela", [
         ("tela_exe", "file"), ("models_dir", "dir"), ("output_dir", "dir"), ("input_dir", "dir"),
-        ("text_encoder", "text"), ("vram_budget", "combo", ["auto", "16gb", "20gb", "24gb", "28gb"]),
+        ("text_encoder", "text"), ("vram_budget", "combo", ["auto", "6gb", "8gb", "12gb", "16gb", "20gb", "24gb", "28gb"]), ("ram_budget", "combo", ["auto", "8gb", "12gb", "16gb", "24gb", "32gb", "48gb", "64gb", "96gb"]), ("spill_dir", "dir"), ("gpu_limit", "combo", ["100", "90", "80", "70", "60", "50"]), ("residency", "combo", ["auto", "keep", "park"]),
         ("spark", "combo", ["on", "off"]), ("crf", "int"), ("extra_args", "text"),
         ("engine", "combo", ["serve", "render"]), ("preview", "combo", ["on", "auto", "vae", "linear", "off"]), ("preview_fps", "combo", ["", "6", "12", "24", "full"]),
         ("vae_dec", "combo", ["int8", "fp16", "int8:bf16", "int4"]), ("text_quant", "combo", ["auto", "int8", "w4a8", "w4a16", "nvfp4a8", "bf16"]),

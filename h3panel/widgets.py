@@ -1004,7 +1004,7 @@ class ModeForm(ttk.Frame):
         elif msg.startswith("err_pins_range:"):
             msg = self.t("err_pins_range", f=int(msg.split(":")[1]) - 1)
         else:
-            msg = self.t(msg)
+            msg = core.error_text(self.t, e)
         messagebox.showerror(self.t("app_title"), msg, parent=self)
 
     def enhance(self) -> None:
@@ -1068,7 +1068,7 @@ class ModeForm(ttk.Frame):
         else:
             text = core.command_preview(core.render_command(plan, s))
         notes = []
-        if seed < 0:
+        if seed <= 0:
             notes.append(self.t("cmd_note_seed"))
         if v.get("audio") == "forced" and plan["req"].get("audio") == "generate":
             notes.append(self.t("cmd_note_audio"))

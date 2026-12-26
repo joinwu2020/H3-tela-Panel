@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-25
+# H3 Panel 2026-12-26
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
@@ -326,6 +326,21 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20261226
+配合 tela v0.6.0 – v0.6.1：
+- 文生影片、首尾幀、多參考新增「保留潛空間」：用 `--decode off` 輸出 `.safetensors`，再自動以 `tela decode` 轉成 mp4，兩個檔案都保留
+- 續接（`--extend`）可直接放潛空間 `.safetensors`：不經 VAE 來回編碼，尺寸自動沿用，沿用幀數 0 = 結尾 39 幀
+- 新分頁「潛空間接片」：多段 `.safetensors` 依序接合（1–64 段，重疊幀自動移除），一次解碼成 mp4，或接成新的 `.safetensors`
+- 續接新增「取哪一段」（`:tail` / `:head`）：填了沿用幀數並往後接時，影片改為取結尾；舊版 tela 固定取開頭
+- 新增「續接 / 接縫柔化」`--prefix-noise-aug`（0–0.5，建議 0.05–0.10），用於續接與 warmup 分窗
+- 設定頁新增主記憶體上限 `--ram-budget` 與主模型駐留 `--residency`（auto / keep / park）
+- 設定頁新增磁碟暫存位置 `--spill-dir`、GPU 使用率上限 `--gpu-limit`；顯存上限增加 6 / 8 / 12 GB
+- 依 tela 0.6.1 文件修正：4 步採樣分窗改用 `warmup:2:5`；seed 0 視為隨機並記錄實際數值；參考影片無聲時 forced 自動改 generate；同名輸出自動加序號，不再被 tela 改名而找不到檔案
+- CFG 大於 1 沒填負向提示詞、ControlNet 搭配二採時，加入佇列前就提示
+- 首尾幀的「優化提示詞」改用 tela 官方寫法：1–3 句描述運鏡、動作銜接與環境聲，不寫 `<Picture 1>`、圖片對齊句與段落標題（設定選 T8 節點時仍用 T8 格式）
+- 自動偵測官方 `install.ps1` 的安裝位置（`%LOCALAPPDATA%\tela\bin`）
+- 以上潛空間、`:tail` / `:head`、接縫柔化需要 tela v0.6.0 以上；舊版 tela 的其他功能照常使用
 
 ### 20261225-1
 - Viggle 換人 / 編輯新增「長片分窗」（auto / off / 124 / 141 / 226 / 294 / 362）：引導影片依窗切段生成後自動融合成一支，各窗共用同一段提示詞、seed 與解析度，不需要用 `||` 分段

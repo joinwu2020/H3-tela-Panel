@@ -816,7 +816,7 @@ def ideogram_system_prompt(values: dict[str, Any]) -> str:
 def _use_h3_skill(mode: str, values: dict[str, Any], s: dict) -> bool:
     """official = always the MiniMax-H3 guide; t8 = always the T8 node; auto = official when the clip uses windows."""
     eng = str(s.get("t8_engine") or "auto")
-    if eng == "official":
+    if eng == "official" or (mode == "fl" and eng != "t8"):   # first / last frame: tela's own keyframe format
         return True
     # auto without a T8 node installed → plain API with the official MiniMax-H3 rules (T8 is optional)
     return eng == "auto" and not find_node_dir(s)

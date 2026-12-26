@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261225-1"
+PANEL_VERSION = "20261226"
 import hashlib
 import json
 import os
@@ -87,6 +87,10 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "models_dir": "",
     "output_dir": "",          # empty = ./outputs
     "vram_budget": "auto",
+    "ram_budget": "auto",      # --ram-budget (tela 0.6: a real host-RAM ceiling)
+    "spill_dir": "",           # --spill-dir: where weights go when RAM is short ("" = tela cache)
+    "gpu_limit": "100",        # --gpu-limit duty cycle %
+    "residency": "auto",       # --residency keep | park (DiT weights between stages)
     "spark": "on",
     "crf": 12,
     "text_encoder": "",        # empty = tela default
@@ -547,6 +551,8 @@ for _m in MODES.values():
     _m["fields"].append({"key": "upscaler", "type": "combo", "options": UPSCALERS, "default": "off"})
 # standalone upscale jobs (tab_upscale.py) — no checkpoint, no prompt
 MODES["upscale"] = {"ckpt_hint": "", "upscale": True, "fields": []}
+# `tela decode` jobs (tela 0.6.0, tab_decode.py): stitch / decode latent .safetensors segments
+MODES["decode"] = {"ckpt_hint": "", "upscale": True, "fields": []}
 
 # tela 0.5.20 additions -----------------------------------------------------------------------------------------
 # prompt-only refs (--ref <path>:prompt): Qwen3-VL sees them, no VAE / DiT rows (mood, style, lighting)
@@ -582,12 +588,18 @@ for _k in ("img", "t2v", "fl", "ref"):
 # --extend <clip>[:<frames>][:at=<idx>][:no-audio][:soft]: continue an existing video+audio clip seamlessly
 for _k in ("t2v", "fl", "ref"):
     MODES[_k]["fields"] += [
-        {"key": "extend", "type": "file", "kind": "video", "optional": True},
+        {"key": "extend", "type": "file", "kind": "extclip", "optional": True},
         {"key": "extend_frames", "type": "int", "default": 0, "min": 0, "max": 2000},
+        {"key": "extend_from", "type": "combo", "options": ["auto", "tail", "head"], "default": "auto"},
         {"key": "extend_at", "type": "int", "default": 0, "min": -2000, "max": 2000},
         {"key": "extend_soft", "type": "check", "default": False},
         {"key": "extend_noaudio", "type": "check", "default": False},
     ]
+# tela 0.6.0: --prefix-noise-aug (softens hard-locked prefix frames), latent output for lossless continuation
+for _k in ("t2v", "fl", "ref"):
+    MODES[_k]["fields"] += [{"key": "prefix_aug", "type": "float", "default": 0.0, "min": 0, "max": 0.5},
+                            {"key": "latent_out", "type": "check", "default": False}]
+MODES["remake"]["fields"].append({"key": "prefix_aug", "type": "float", "default": 0.0, "min": 0, "max": 0.5})
 # --guidance / --slg: composable guidance for the undistilled base (cfg > 1, single pass)
 GUIDANCE = ["off", "zero-star", "apg", "tcfg", "zero-star,tcfg", "zero-star,tcfg,norm=1.0"]
 for _k in ("t2v", "fl", "ref"):
@@ -661,6 +673,8 @@ EXT = {"refmod": (".safetensors",), "image": (".png", ".jpg", ".jpeg", ".webp", 
        "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
 EXT["media"] = EXT["image"] + EXT["video"] + EXT["audio"]
 EXT["upmedia"] = EXT["video"] + EXT["image"]
+EXT["latent"] = (".safetensors",)
+EXT["extclip"] = EXT["video"] + EXT["latent"]
 EXT["cnet"] = (".safetensors",)
 EXT["dial"] = (".safetensors", ".gguf", ".pt")
 
@@ -681,7 +695,8 @@ def tela_exe(s: Settings) -> str:
     if s.get("tela_exe") and Path(s["tela_exe"]).is_file():
         return s["tela_exe"]
     for c in (ROOT / "tela" / "bin" / "tela.exe", ROOT / "bin" / "tela.exe", ROOT.parent / "bin" / "tela.exe",
-              ROOT / "tela.exe", ROOT / "tela" / "tela.exe"):
+              ROOT / "tela.exe", ROOT / "tela" / "tela.exe",
+              Path(os.environ.get("LOCALAPPDATA") or ROOT) / "tela" / "bin" / "tela.exe"):      # official install.ps1
         if c.is_file():
             return str(c)
     return shutil.which("tela") or "tela"
@@ -826,6 +841,45 @@ class JobError(ValueError):
     pass
 
 
+def memory_flags(s: "Settings") -> list[str]:
+    rb = str(s.get("ram_budget") or "auto").strip().lower()
+    f = [] if rb in ("", "auto") else ["--ram-budget", rb]
+    sd = str(s.get("spill_dir") or "").strip()
+    return f + (["--spill-dir", sd] if sd else [])
+
+
+def need_tela(s: "Settings", ver: tuple) -> None:
+    """Refuse a feature the installed tela is known not to have (unknown version = let tela decide)."""
+    v = known_tela_version(tela_exe(s))
+    if v and tuple(int(x) for x in v.split(".")) < ver:
+        raise JobError("err_need_tela:" + ".".join(map(str, ver)) + ":" + v)
+
+
+def error_text(t: Callable, e: Exception) -> str:
+    """JobError code (with its :values) → message in the UI language."""
+    msg = str(e)
+    if msg.startswith("err_need_tela:"):
+        _, need, have = msg.split(":")
+        return t("err_need_tela", need=need, have=have)
+    return t(msg)
+
+
+def latent_info(path: str) -> dict:
+    """Header of a tela_av_latent_v1 .safetensors: {w, h, frames, audio}; {} when it is something else."""
+    try:
+        with open(path, "rb") as fh:
+            n = int.from_bytes(fh.read(8), "little")
+            if not 2 <= n <= 50_000_000:
+                return {}
+            head = json.loads(fh.read(n))
+        _c, t, h, w = head["video"]["shape"]
+        if (head.get("__metadata__") or {}).get("format") != "tela_av_latent_v1":
+            return {}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    return {"w": w * 16, "h": h * 16, "frames": 1 if t == 1 else (t - 2) // 5 * 17 + 5, "audio": "audio" in head}
+
+
 def h3_global_flags(s: "Settings") -> list[str]:
     """tela 0.5.22 engine options from Settings, shared by render and serve (H3 only)."""
     f: list[str] = []
@@ -835,6 +889,12 @@ def h3_global_flags(s: "Settings") -> list[str]:
     tq = str(s.get("text_quant") or "auto")
     if tq != "auto":
         f += ["--quant", f"text={tq}"]
+    f += memory_flags(s)
+    gl = str(s.get("gpu_limit") or "100").strip().rstrip("%")
+    if gl.isdigit() and 10 <= int(gl) < 100:
+        f += ["--gpu-limit", gl]
+    if str(s.get("residency") or "auto") in ("keep", "park"):
+        f += ["--residency", s["residency"]]
     if str(s.get("refiner_residency") or "auto") == "host":
         f += ["--refiner-residency", "host"]
     sr = str(s.get("spark_reblock") or "auto")
@@ -860,12 +920,24 @@ def build_plan(*a, **k) -> dict[str, Any]:
             steps = len(kn.split(",")) - 1
         if 0 < steps <= 4:                      # tela docs: 4-step + windows → reuse on can drop the subject
             g += ["--spark-reblock-reuse", "off"]
+    _short_warmup(req)
     sp = str(s.get("spectral") or "off")
     if sp in ("on", "speed") and _spectral_ok(plan, k.get("mode") or a[0]):
         g += ["--spectral", sp]
         pr["force_render"] = True               # per-request flag; tela serve reads it from JSON only
     pr["globals"] = g
     return plan
+
+
+def _short_warmup(req: dict) -> None:
+    """warmup:4 on a 4-step schedule leaves no blended tail: tela docs use warmup:2:5 there."""
+    if req.get("window_blend") != "warmup:4:5":
+        return
+    kn = str(req.get("knots") or "") or next((o.split("=", 1)[1] for o in req.get("options", [])
+                                            if o.startswith("knots=")), "")
+    steps = len(kn.split(",")) - 1 if kn else int(req.get("steps") or 0)
+    if 0 < steps <= 4:
+        req["window_blend"] = "warmup:2:5"
 
 
 SPECTRAL_SAMPLERS = {"lcm", "euler", "piflow", "res_multistep", "dpmpp_2m"}
@@ -1124,7 +1196,9 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
             req["refs"] = [A(p) + suf for p in pics] + ([A(video)] if video else []) \
                 + ([A(v["audio_file"])] if v.get("audio_file") else []) \
                 + [A(p) + ":prompt" for p in (v.get("prompt_refs") or [])]
-            if audio == "forced" and not (video or v.get("audio_file")):
+            # forced needs a real soundtrack: tela refuses a silent clip up front
+            silent = bool(video) and not v.get("audio_file") and (lambda m: m["w"] and not m["has_audio"])(probe_video(video, s))
+            if audio == "forced" and (silent or not (video or v.get("audio_file"))):
                 audio = "generate"                      # no original sound to keep
         req["audio"] = audio
         req["crf"] = int(s.get("crf") or 12)
@@ -1154,17 +1228,44 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         if v.get("extend"):
             if not Path(v["extend"]).is_file():
                 raise JobError("err_ext_file")
+            lat = Path(v["extend"]).suffix.lower() == ".safetensors"
+            if lat:                                   # lossless: tela uses the latent as is, so the size must match
+                need_tela(s, (0, 6, 0))
+                info = latent_info(v["extend"])
+                if not info:
+                    raise JobError("err_ext_latent")
+                req["size"] = f"{info['w']}x{info['h']}"
             ext = A(v["extend"])
-            if int(v.get("extend_frames") or 0) > 0:
-                ext += f":{int(v['extend_frames'])}"
+            n = int(v.get("extend_frames") or 0)
+            if lat and n <= 0 and not v.get("extend_soft"):
+                n = min(39, info["frames"])            # a locked picture + sound prefix must be 39 + 51k frames
+            if n > 0:
+                ext += f":{n}"
             if int(v.get("extend_at") or 0):
                 ext += f":at={int(v['extend_at'])}"
+            # tela takes the FIRST n frames of a video unless told otherwise: continuing needs the last ones
+            side = str(v.get("extend_from") or "auto")
+            if side == "auto" and not lat and int(v.get("extend_frames") or 0) > 0 \
+                    and int(v.get("extend_at") or 0) >= 0 and tela_known_at_least(s, (0, 6, 0)):
+                side = "tail"
+            if side in ("tail", "head"):
+                need_tela(s, (0, 6, 0))
+                ext += ":" + side
             if v.get("extend_noaudio"):
                 ext += ":no-audio"
             if v.get("extend_soft"):
                 ext += ":soft"
             req["extend"] = ext
-    if v.get("prompt_neg") and float(req.get("cfg", 1)) > 1:
+    aug = min(0.5, max(0.0, float(v.get("prefix_aug") or 0)))
+    if aug and (req.get("extend") or str(req.get("window_blend") or "").startswith(("warmup", "pin"))):
+        need_tela(s, (0, 6, 0))
+        req["prefix_noise_aug"] = aug
+    if v.get("latent_out"):
+        need_tela(s, (0, 6, 0))
+        req["latent_out"] = True                      # render → .safetensors, then `tela decode` → .mp4
+    if float(req.get("cfg", 1)) > 1:
+        if not str(v.get("prompt_neg") or "").strip():
+            raise JobError("err_need_neg")            # tela refuses --cfg > 1 without --prompt-neg
         req["prompt_neg"] = v["prompt_neg"]
     req["out"] = str(out_path)
     try:
@@ -1188,7 +1289,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
     # remake: no preset LoRA and no `--lora none` (as Studio); the user's own LoRAs (detail, skin, motion…) still apply
     profile = {"no_lora": bool(spec.get("remake")), "checkpoint": A(ck), "loras": loras, "spark": s.get("spark") or "on",
                "vram_budget": str(s.get("vram_budget") or "auto"), "text_encoder": s.get("text_encoder") or "",
-               "extra": extra, "models": A(str(models_dir(s))), "force_render": bool(preset.get("render"))}
+               "extra": extra, "models": A(str(models_dir(s))), "force_render": bool(preset.get("render") or req.get("latent_out") or req.get("prefix_noise_aug"))}
     if v.get("dials"):
         ds = float(v.get("dial_strength") if v.get("dial_strength") not in ("", None) else 1.0)
         req["dials"] = [A(d) + f":{ds:g}" + (":hold" if v.get("dial_hold") and i == 0 else "")
@@ -1249,10 +1350,17 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         total = total or int(req.get("steps") or 0) or 6
         s1, s2 = _split_latent_steps(total)
         req["latent_upscaler"] = f"{A(f)}:{s1}+{s2}:{v.get('latent_scale') or 'x2'}"
+    if req.get("latent_upscaler") and req.get("controlnet"):
+        raise JobError("err_cn_lu")
+    if req.get("latent_upscaler") and req.get("extend"):
+        if not req["extend"].endswith(":soft"):
+            raise JobError("err_ext_lu")
+        if ".safetensors:" in req["extend"].lower() and not req["latent_upscaler"].startswith("none:"):
+            raise JobError("err_ext_latent_lu")       # a latent clip cannot change size between the two stages
     up = str(v.get("upscaler") or "off").strip()
     chain = ""
     if up and up != "off":
-        if req.get("latent_upscaler"):
+        if req.get("latent_upscaler") or req.get("latent_out"):
             chain = up          # tela refuses both in one run: pixel upscale runs as a second job afterwards
         else:
             req["upscaler"] = up
@@ -1360,7 +1468,7 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     for q in r.get("quant", []):
         cmd += ["--quant", q]
     for k in ("size", "frames", "audio", "crf", "sampler", "cfg", "steps", "window_frames", "window_overlap",
-              "window_blend", "seed"):
+              "window_blend", "prefix_noise_aug", "seed"):
         if k in r:
             val = f"{r[k]:g}" if isinstance(r[k], float) else str(r[k])
             cmd += ["--" + k.replace("_", "-"), val]
@@ -1392,16 +1500,36 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
     for k in ("dub", "extend", "guidance", "slg", "snapback"):
         if r.get(k):
             cmd += ["--" + k, r[k]]
-    cmd += video_flags(s, r)
+    lat = latent_path(r["out"]) if r.get("latent_out") else ""
+    cmd += [] if lat else video_flags(s, r)
     cg = str(s.get("cuda_graph") or "off")
     if cg in ("on", "auto"):
         cmd += ["--cuda-graph", cg]
     md = str(s.get("metadata") or "embed")
-    if md not in ("sidecar", "none") and embed_too_long(cmd, r["prompt"], r["out"]):
+    if md not in ("sidecar", "none") and not lat and embed_too_long(cmd, r["prompt"], r["out"]):
         md = "sidecar"
     if md in ("sidecar", "none"):
         cmd += ["--metadata", md]
-    return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", r["out"]]
+    if lat:
+        cmd += ["--decode", "off"]
+    return cmd + ["--prompt", "@" + prompt_file(r["prompt"], s), "-o", lat or r["out"]]
+
+
+def latent_path(out: str) -> str:
+    return str(Path(out).with_suffix(".safetensors"))
+
+
+def decode_command(segs: list[str], out: str, s: Settings) -> list[str]:
+    """tela 0.6.0 `tela decode a.safetensors b.safetensors[:overlap=N] -o out.mp4|out.safetensors`."""
+    cmd = [tela_exe(s), "decode", *segs, "--models", ascii_path(str(models_dir(s)), s), *memory_flags(s)]
+    if str(s.get("vram_budget") or "auto") != "auto":
+        cmd += ["--vram-budget", str(s["vram_budget"])]
+    if out.lower().endswith(".mp4"):
+        vd = str(s.get("vae_dec") or "int8")
+        if vd != "int8":
+            cmd += ["--quant", f"vae-video-dec={vd}"]
+        cmd += ["--crf", str(int(s.get("crf") or 12)), *video_flags(s)]
+    return cmd + ["-o", out]
 
 
 API_KEYS = ("t8_api_base", "t8_api_model", "t8_api_key", "t8_api_extra")
@@ -1928,11 +2056,12 @@ class Queue:
         base_seed = int(values.get("seed") if values.get("seed") not in ("", None) else -1)
         ids = []
         for i in range(count):
-            seed = int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF if base_seed < 0 else base_seed + i
+            # tela treats seed 0 as "random", so 0 is random here too and a drawn seed is never 0
+            seed = (int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF or 1) if base_seed <= 0 else base_seed + i
             ext = ".png" if MODES[mode].get("image") else (".wav" if mode == "dub" and values.get("dub_wav") else ".mp4")
             day = output_dir(self.s) / time.strftime("%Y%m%d")
             day.mkdir(parents=True, exist_ok=True)
-            out = day / f"{mode}_{time.strftime('%H%M%S')}_{seed}{ext}"
+            out = self._free_name(day / f"{mode}_{time.strftime('%H%M%S')}_{seed}{ext}")
             render_to = out
             if os.name == "nt" and not str(out).isascii():       # tela cannot write non-ASCII paths
                 tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
@@ -1958,7 +2087,7 @@ class Queue:
         day = output_dir(self.s) / time.strftime("%Y%m%d")
         day.mkdir(parents=True, exist_ok=True)
         tag = re.sub(r"[^\w.-]+", "_", spec.split(":")[0])
-        out = day / f"{p.stem}_{tag}_{time.strftime('%H%M%S')}{'.png' if image else '.mp4'}"
+        out = self._free_name(day / f"{p.stem}_{tag}_{time.strftime('%H%M%S')}{'.png' if image else '.mp4'}")
         render_to = out
         if os.name == "nt" and not str(out).isascii():
             tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
@@ -1970,6 +2099,54 @@ class Queue:
                                                                    "frames": 1 if image else 0}}
         job = {"id": uuid.uuid4().hex[:8], "mode": "upscale", "seed": 0, "plan": plan, "cmd": cmd,
                "values": {"prompt": f"{spec}  ←  {p.name}", "input": str(p), "upscaler": spec},
+               "out": str(out), "render_to": str(render_to), "status": "queued",
+               "created": time.strftime("%Y-%m-%d %H:%M:%S")}
+        with self.cond:
+            self.jobs.append(job)
+            self.cond.notify()
+        self.on_event("queued", job)
+        return job["id"]
+
+    def _free_name(self, out: Path) -> Path:
+        """tela never overwrites: an existing -o becomes name_00001.mp4 and the panel would miss it. Keep names unique
+        (also against queued jobs), including the .safetensors twin."""
+        with self.cond:
+            taken = {j["out"] for j in [*self.jobs, *([self.current] if self.current else [])]}
+        p, n = out, 1
+        while str(p) in taken or p.exists() or (p.suffix == ".mp4" and p.with_suffix(".safetensors").exists()):
+            n += 1
+            p = out.with_name(f"{out.stem}_{n}{out.suffix}")
+        return p
+
+    def submit_decode(self, files: list[str], overlap: str = "auto", latent: bool = False) -> str:
+        """Stitch 1..64 latent segments (shared frames removed) and decode them once, or join to a new latent."""
+        need_tela(self.s, (0, 6, 0))
+        infos = [latent_info(f) for f in files]
+        if not files or len(files) > 64 or not all(infos):
+            raise JobError("err_dec_files")
+        if len({(i["w"], i["h"]) for i in infos}) > 1:
+            raise JobError("err_dec_size")
+        if len({i["audio"] for i in infos}) > 1:
+            raise JobError("err_dec_audio")
+        ov = str(overlap or "auto").strip().lower()
+        if ov != "auto" and (not ov.isdigit() or int(ov) < 5 or (int(ov) - 5) % 17):
+            raise JobError("err_dec_overlap")
+        day = output_dir(self.s) / time.strftime("%Y%m%d")
+        day.mkdir(parents=True, exist_ok=True)
+        out = self._free_name(day / f"join{len(files)}_{time.strftime('%H%M%S')}{'.safetensors' if latent else '.mp4'}")
+        render_to = out
+        if os.name == "nt" and not str(out).isascii():
+            tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
+            tmp.mkdir(parents=True, exist_ok=True)
+            render_to = tmp / out.name
+        segs = [ascii_path(str(f), self.s) for f in files]
+        if ov != "auto":
+            segs = [segs[0]] + [x + f":overlap={ov}" for x in segs[1:]]
+        cmd = decode_command(segs, str(render_to), self.s)
+        job = {"id": uuid.uuid4().hex[:8], "mode": "decode", "seed": 0, "cmd": cmd,
+               "plan": {"profile": {"checkpoint": "", "loras": []}, "req": {"frames": 0}},
+               "values": {"prompt": "  +  ".join(Path(f).name for f in files), "files": list(files), "overlap": ov,
+                          "latent": latent},
                "out": str(out), "render_to": str(render_to), "status": "queued",
                "created": time.strftime("%Y-%m-%d %H:%M:%S")}
         with self.cond:
@@ -2196,6 +2373,17 @@ class Queue:
             _read_lines(self.proc.stdout, emit)
         rc = self.proc.wait()
         self.proc = None
+        if rc == 0 and rq.get("latent_out") and not job.get("cancel"):
+            job["stage"] = "decoding"
+            self.on_event("stage", job)
+            emit("— tela decode：潛空間 → mp4（.safetensors 會保留，可無損續接）—")
+            self.proc = subprocess.Popen(decode_command([latent_path(rq["out"])], rq["out"], self.s),
+                                         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
+                                         stdin=subprocess.DEVNULL, env=tela_env(),
+                                         cwd=str(exe.parent) if exe.is_file() else None)
+            _read_lines(self.proc.stdout, emit)
+            rc = self.proc.wait()
+            self.proc = None
         if rc != 0 and not job.get("cancel"):
             hud_txt = [t for t in job.pop("_hud_text", []) if t not in tail]
             job["error"] = failure_text(rc, tail, hud_txt)
@@ -2322,11 +2510,13 @@ class Queue:
                 else:
                     self._run_cli(job)
                 out = Path(job["out"])
-                if job["render_to"] != job["out"] and Path(job["render_to"]).is_file():
-                    shutil.move(job["render_to"], out)
-                    side = Path(job["render_to"]).with_suffix(".json")       # --metadata sidecar
-                    if side.is_file():
-                        shutil.move(str(side), out.with_suffix(".json"))
+                if job["render_to"] != job["out"]:
+                    if Path(job["render_to"]).is_file():
+                        shutil.move(job["render_to"], out)
+                    for ext in (".json", ".safetensors"):       # --metadata sidecar, kept latent
+                        side = Path(job["render_to"]).with_suffix(ext)
+                        if side.is_file() and side != Path(job["render_to"]):
+                            shutil.move(str(side), out.with_suffix(ext))
                 if job.get("cancel"):
                     job["status"] = "cancelled"
                 elif out.is_file() and not job.get("error"):
@@ -2366,6 +2556,19 @@ class Queue:
             self.on_event("finished", job)
 
 
+def known_tela_version(exe: str) -> str:
+    """Version if already looked up (the window title does that at start); never starts tela, so it is UI-safe."""
+    try:
+        return _VERSION.get(f"{exe}|{Path(exe).stat().st_mtime}", "")
+    except OSError:
+        return ""
+
+
+def tela_known_at_least(s: "Settings", ver: tuple) -> bool:
+    v = known_tela_version(tela_exe(s))
+    return bool(v) and tuple(int(x) for x in v.split(".")) >= ver
+
+
 def _tela_version(exe: str) -> str:
     """tela has no --version; `tela doctor` prints "sfumato - tela doctor  v0.5.18". Cached per exe + mtime."""
     try:
@@ -2392,8 +2595,8 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
     plan, v = job["plan"], job["values"]
     req, prof = plan["req"], plan["profile"]
     out = Path(job["out"])
-    if job["mode"] == "upscale":
-        meta = {"kind": "image" if out.suffix.lower() == ".png" else "video", "mode": "upscale",
+    if job["mode"] in ("upscale", "decode"):
+        meta = {"kind": "image" if out.suffix.lower() == ".png" else "video", "mode": job["mode"],
                 "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "app": "H3 Panel", "panel_version": PANEL_VERSION,
                 "tela_version": _tela_version(tela_exe(s)), "engine": "render",
                 "elapsed_s": round(time.time() - job.get("started", time.time()), 1),

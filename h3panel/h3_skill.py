@@ -28,6 +28,8 @@ def route_for(mode: str, values: dict[str, Any]) -> Route:
         return Route("Ref2VA", "references/ref-en.txt", REF_SECTIONS)
     first, last = bool(values.get("first")), bool(values.get("last"))
     kind = "FL2VA" if first and last else "I2VA" if first else "L2VA" if last else "T2VA"
+    if kind != "T2VA":
+        return Route(kind, "", ())                    # keyframes: tela's compact prompt, see keyframe_system_prompt
     return Route(kind, "references/base-en.txt", BASE_SECTIONS)
 
 
@@ -46,28 +48,53 @@ def plan_windows(values: dict[str, Any]) -> tuple[int, int, float, float]:
     return frames, beats, frames / 24, wsec
 
 
-def alignment_line(route: Route, eff: float) -> str:
-    d = f"{eff:.2f}"
-    if route.kind == "I2VA":
-        return "For the target video, at 0.00 seconds into the target video, <Picture 1> (from [Shot 1]) is fully referenced."
-    if route.kind == "FL2VA":
-        return ("How the reference pictures align with the target video — Picture 1 (from Shot 1) aligns with the "
-                f"0.00-second mark of the target video; Picture 2 (from Shot N) aligns with the {d}-second mark of the target video.")
-    if route.kind == "L2VA":
-        return ("How the reference pictures align with the target video — <Picture 1> (from [Shot N]) aligns with the "
-                f"{d}-second mark of the target video.")
-    return ""
+KEYFRAME_KINDS = ("I2VA", "FL2VA", "L2VA")
+_KEYFRAME_TASK = {
+    "I2VA": "The attached image is the exact FIRST frame of the video. Describe how the action and the camera move on from it.",
+    "FL2VA": "The first attached image is the exact FIRST frame and the second is the exact LAST frame. Describe the camera "
+             "trajectory and how the subjects travel from the opening frame to the closing frame in one continuous path.",
+    "L2VA": "The attached image is the exact LAST frame of the video. Infer a plausible earlier state and describe how the "
+            "action and the camera arrive at it.",
+}
+
+
+def keyframe_system_prompt(route: Route, eff: float) -> str:
+    """tela 0.6.1 skills/tela (models/minimax-h3.md section 7, tasks/minimax-h3/i2v.md): --first-frame / --last-frame
+    are unlabeled keyframes, so a short plain prompt without <Picture N>, alignment line or section headers."""
+    return (f"You write prompts for MiniMax-H3 keyframe video ({route.kind}, {eff:.2f} s, single pass). "
+            f"{_KEYFRAME_TASK[route.kind]}\n\n=== RULES ===\n"
+            "- One paragraph of 1 to 3 concrete English sentences (about 30 to 90 words, dialogue not counted).\n"
+            "- Cover: one camera move with direction and speed, the subject's causal chain of motion, physical continuity "
+            "(wind, rain, cloth, hair), and the ambient sound at the end.\n"
+            "- The images already fix the look: do not re-describe faces or clothing in detail; name subjects simply "
+            "('the woman', 'the boat').\n"
+            "- The images are unlabeled keyframes. Never write <Picture 1>, 'Picture 1', 'the first image', 'reference image' "
+            "or a sentence about how images align with the video.\n"
+            "- No section headers, no [Shot N], no timestamps, no '||', no resolution or aspect ratio.\n"
+            "- Positive wording only. When the user asks for no music, write 'ambient sound only'. Mention music only when asked.\n"
+            "- Dialogue only when the user's notes contain speech. Then write it as: (S1) says: <d>[Chinese] verbatim line</d> "
+            "(or [English] ...), in the user's language, untranslated, 2 to 3 words per second at most.\n"
+            "Output only the prompt text: no markdown, no commentary.")
+
+
+def _validate_keyframe(t: str) -> list[str]:
+    errs = []
+    if "```" in t:
+        errs.append("contains markdown code fences")
+    if re.search(r"(?i)<?\bpicture\s*\d|\b(first|second|last|reference) image\b", t):
+        errs.append("mentions the images (<Picture N> / 'the first image'); keyframes are unlabeled")
+    if "||" in t:
+        errs.append("contains '||'")
+    if re.search(r"(?im)^\s*(" + "|".join(sorted({*BASE_SECTIONS, *REF_SECTIONS})) + r")\s*:", t) or re.search(r"\[Shot\s*\d", t):
+        errs.append("uses section headers or [Shot N]")
+    if len(re.sub(r"(?s)<d>.*?</d>", "", t).split()) > 130:
+        errs.append("is longer than 3 sentences / 90 words")
+    return errs
 
 
 TASKS = {   # per-route task wording (Tela-H3-Studio comfy_llm.run_polish_prompt / run_ai_write_prompt)
     "Ref2VA": "Rewrite the user's multi-reference video draft into a complete MiniMax-H3 Ref2VA 6-section prompt. "
               "Keep all <Picture N>, <Video N>, <Audio N> and <Subject N> tags consistent.",
-    "FL2VA": "Rewrite the user's draft into a complete MiniMax-H3 FL2VA prompt connecting first frame <Picture 1> to "
-             "last frame <Picture 2> along a smooth, continuous physical path.",
-    "L2VA": "Rewrite the user's draft into a complete MiniMax-H3 L2VA prompt where <Picture 1> is the final frame: infer "
-            "a plausible opening state and converge smoothly onto <Picture 1> at the end.",
-    "I2VA": "Rewrite the user's draft into a complete MiniMax-H3 I2VA prompt anchored on <Picture 1> as the starting "
-            "frame: [Shot 1] describes the subjects, clothing, composition and scene of <Picture 1> before moving forward.",
     "T2VA": "Rewrite the user's draft into a complete MiniMax-H3 T2VA prompt with concrete camera moves, continuous "
             "physical actions and synchronized sound.",
 }
@@ -92,10 +119,12 @@ def runtime_rules(route: Route, eff: float) -> str:
 
 def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, float]:
     route = route_for(mode, values)
+    if route.kind in KEYFRAME_KINDS:
+        eff = plan_windows(values)[2]
+        return keyframe_system_prompt(route, eff), route, 1, eff
     guide = (SKILL_DIR / route.guide).read_text(encoding="utf-8").strip()
     frames, beats, eff, wsec = plan_windows(values)
     heads = "\n".join(f"{h}:" for h in route.sections)
-    align = alignment_line(route, eff)
     if beats >= 2:
         timing = (f"The video is {eff:.2f} s ({frames} frames) rendered as {beats} overlapping context windows of about "
                   f"{wsec:.2f} s each. Write EXACTLY {beats} complete prompt blocks separated by a line containing only "
@@ -107,8 +136,7 @@ def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, f
     else:
         timing = (f"The video is {eff:.2f} s ({frames} frames), one single pass. Output ONE block and never write '||'. "
                   f"Cut times must stay below {eff:.2f} s.")
-    first = (f"Begin the first block with this exact line (replace N with the final shot number), then one blank line:\n{align}\n"
-             if align else "Do not write any image-alignment line; start directly with the first section header.\n")
+    first = "Do not write any image-alignment line; start directly with the first section header.\n"
     sys = (f"=== OFFICIAL MiniMax-H3 PROMPT GUIDE ({route.guide}) ===\n{guide}\n\n"
            f"=== TASK ===\n{TASKS.get(route.kind, '')} Follow the guide. "
            + ("<Video 1> is an attached motion reference video (not shown); keep its tag. " if values.get("video") else "")
@@ -125,6 +153,8 @@ def validate(text: str, route: Route, beats: int, eff: float) -> list[str]:
     t = re.sub(r"(?s)<think>.*?</think>", "", text or "").strip()
     if not t:
         return ["empty output"]
+    if route.kind in KEYFRAME_KINDS:
+        return _validate_keyframe(t)
     if "```" in t:
         errs.append("contains markdown code fences")
     parts = [p.strip() for p in t.split("||")]
@@ -140,13 +170,6 @@ def validate(text: str, route: Route, beats: int, eff: float) -> list[str]:
                 pos.append(m[0].start())
         if len(pos) == len(route.sections) and pos != sorted(pos):
             errs.append(f"block {i + 1} has the section headers out of order")
-    al = alignment_line(route, eff)
-    if al and parts:
-        line = parts[0].splitlines()[0].strip() if parts[0] else ""
-        want = re.escape(al).replace("—", "[—-]")
-        want = re.sub(r"Shot(\\ | )N", r"Shot\\s\\d+", want)
-        if not re.fullmatch(want, line):
-            errs.append(f"the first line must be exactly: {al}")
     return errs
 
 
@@ -157,8 +180,9 @@ def clean(text: str) -> str:
 
 
 def repair_note(errs: list[str], route: Route, beats: int, eff: float) -> str:
-    al = alignment_line(route, eff)
-    return ("Your previous prompt failed validation:\n" + "\n".join(f"- {e}" for e in errs) +
-            f"\n\nRewrite the COMPLETE prompt. Exactly {beats} block(s)" + (" separated by '||'" if beats > 1 else ", no '||'") +
+    head = "Your previous prompt failed validation:\n" + "\n".join(f"- {e}" for e in errs)
+    if route.kind in KEYFRAME_KINDS:
+        return head + "\n\nRewrite the COMPLETE prompt as one paragraph of 1 to 3 sentences, following every rule. Plain text only."
+    return (head + f"\n\nRewrite the COMPLETE prompt. Exactly {beats} block(s)" + (" separated by '||'" if beats > 1 else ", no '||'") +
             ", each with headers " + ", ".join(h + ":" for h in route.sections) + " in that order." +
-            (f"\nFirst line exactly:\n{al}" if al else "") + "\nPlain text only.")
+            "\nPlain text only.")
