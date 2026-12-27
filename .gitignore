@@ -11,6 +11,7 @@ plugins/llama_on_demand/*.tmp
 # plugin settings (may hold an API key), Whisper models and local tools
 plugins/subtitle_settings.json
 plugins/tela_model_tag_settings.json
+plugins/tela_video_viewer_settings.json
 plugins/models/
 plugins/cuda/
 plugins/ffmpeg/

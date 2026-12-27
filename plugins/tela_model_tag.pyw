@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 """Tela 影片 / 圖片模型標籤工具：讀取同名 .meta.json，把 checkpoint / LoRA 名稱燒到畫面角落，
 可另外把提示詞加在畫面上 / 下（圖片）或左 / 右兩側（影片與圖片，加寬畫布、放在畫面之外）。
+模型標籤也可勾選「外側」，加高畫布放在畫面之外。
 
 需求：Python 3.9+、ffmpeg / ffprobe（在 PATH，或放在本檔同資料夾）
 執行：python tela_model_tag.py
@@ -119,41 +120,82 @@ def char_w(ch: str, size: int) -> float:
                           or 0x3000 <= o <= 0x303F) else 0.56)
 
 
+_GLYPHS: dict = {}                       # font → (100px 字型物件, {字元: 寬度比例})
+
+
+def text_measure(font: str, size: int):
+    """文字寬度函式：有 Pillow 時用字型實際寬度（逐字快取），否則估算"""
+    if font not in _GLYPHS:
+        f = None
+        try:
+            from PIL import ImageFont
+            if font and Path(font).is_file():
+                f = ImageFont.truetype(font, 100)
+        except Exception:  # noqa: BLE001
+            f = None
+        _GLYPHS[font] = (f, {})
+    f, cache = _GLYPHS[font]
+
+    def width(t: str) -> float:
+        n = 0.0
+        for c in t:
+            if c not in cache:
+                cache[c] = f.getlength(c) / 100 if f else char_w(c, 1)
+            n += cache[c]
+        return n * size
+    return width
+
+
 def wrap_text(text: str, size: int, max_w: int, font: str = "") -> list[str]:
     """Wrap prompt text to the picture width (real font metrics when Pillow is installed)."""
-    measure = None
-    try:
-        from PIL import ImageFont
-        if font and Path(font).is_file():
-            f = ImageFont.truetype(font, size)
-            measure = lambda t: f.getlength(t)  # noqa: E731
-    except Exception:  # noqa: BLE001
-        measure = None
-    if measure is None:
-        measure = lambda t: sum(char_w(c, size) for c in t)  # noqa: E731
+    measure = text_measure(font, size)
     out: list[str] = []
-    for para in str(text).replace("\r", "").split("\n"):
-        line = ""
-        for tok in [t for t in __import__("re").split(r"(\s+|[\u2e80-\u9fff\uac00-\ud7af\uf900-\uffef\u3000-\u303f])", para) if t]:
-            if measure(line + tok) <= max_w or not line:
-                line += tok
-                while measure(line) > max_w and len(line) > 1:      # one very long latin word
-                    cut = len(line) - 1
-                    while cut > 1 and measure(line[:cut]) > max_w:
-                        cut -= 1
-                    out.append(line[:cut])
-                    line = line[cut:]
-            else:
+    for para in str(text).replace("\r", "").replace("\t", " ").split("\n"):
+        line, used = "", 0.0
+        for tok in re.findall(r"\s+|[\u2e80-\u9fff\uac00-\ud7af\uf900-\uffef]|[^\s\u2e80-\u9fff\uac00-\ud7af\uf900-\uffef]+", para):
+            w = measure(tok)
+            if line and used + w > max_w:
                 out.append(line.rstrip())
-                line = tok.lstrip()
+                tok = tok.lstrip()
+                line, used, w = "", 0.0, measure(tok)
+            line, used = line + tok, used + w
+            while used > max_w and len(line) > 1:                    # one very long latin word
+                cut = len(line) - 1
+                while cut > 1 and measure(line[:cut]) > max_w:
+                    cut -= 1
+                out.append(line[:cut])
+                line = line[cut:]
+                used = measure(line)
         if line.strip():
             out.append(line.rstrip())
-    return out
+    return [x for x in out if x]
 
 
 def ff_path(p: str) -> str:
     """Escape a path for use inside an ffmpeg filter option value."""
     return p.replace("\\", "/").replace(":", r"\:").replace("'", r"\'")
+
+
+def run_ffmpeg(cmd: list[str], script: Path) -> str:
+    """執行 ffmpeg，回傳錯誤訊息（空字串 = 成功）。濾鏡很長時改用檔案傳入：Windows 指令上限 32767 字元，
+    提示詞行數一多就會整個無法執行。"""
+    def go(c):
+        try:
+            r = subprocess.run(c, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                               stdin=subprocess.DEVNULL, creationflags=NOWIN)
+        except OSError as e:
+            return f"ffmpeg 無法執行：{e}"
+        return "" if r.returncode == 0 else (r.stderr.strip() or f"ffmpeg 結束碼 {r.returncode}")
+    i = cmd.index("-vf")
+    if len(cmd[i + 1]) < 6000:
+        return go(cmd)
+    script.write_text(cmd[i + 1], encoding="utf-8")
+    err = ""
+    for opt in ("-/filter:v", "-filter_script:v"):          # 新版 / 舊版 ffmpeg 的寫法
+        err = go([*cmd[:i], opt, str(script), *cmd[i + 2:]])
+        if "Unrecognized option" not in err and "Option not found" not in err:
+            break
+    return err
 
 
 class ScrollPane(ttk.Frame):
@@ -259,6 +301,7 @@ class App(tk.Tk):
         self.v_border = tk.IntVar(value=2)
         self.v_lh = tk.DoubleVar(value=1.25)
         self.v_pos = tk.StringVar(value="左上")
+        self.v_outside = tk.BooleanVar(value=False)             # tag on extra canvas instead of on the picture
         self.v_strength = tk.BooleanVar(value=False)
         self.v_show_ckpt = tk.BooleanVar(value=True)
         self.v_show_lora = tk.BooleanVar(value=True)
@@ -278,9 +321,10 @@ class App(tk.Tk):
         self.v_pextend = tk.BooleanVar(value=False)             # add canvas instead of drawing over the picture
         self.v_pside = tk.IntVar(value=45)                      # side band width, % of the picture width
         self.dims = (0, 0)
+        self.prompt_note = ""
         self._build()
         self.load_settings()
-        for v in (self.v_size, self.v_color, self.v_x, self.v_y, self.v_box, self.v_box_alpha, self.v_border, self.v_lh, self.v_pos,
+        for v in (self.v_outside, self.v_size, self.v_color, self.v_x, self.v_y, self.v_box, self.v_box_alpha, self.v_border, self.v_lh, self.v_pos,
                   self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_font,
                   self.v_prompt_pos, self.v_psize, self.v_pmax, self.v_palpha, self.v_pextend, self.v_pside):
             v.trace_add("write", lambda *_: self.on_option_change())
@@ -331,6 +375,7 @@ class App(tk.Tk):
         ttk.Label(prow, text="位置").pack(side="left")
         for name in ("左上", "右上", "左下", "右下"):
             ttk.Radiobutton(prow, text=name, value=name, variable=self.v_pos).pack(side="left", padx=4)
+        ttk.Checkbutton(prow, text="外側（不蓋住畫面）", variable=self.v_outside).pack(side="left", padx=(8, 0))
         self._scale(g, "文字大小", self.v_size, 10, 96, 1)
         self._scale(g, "X 邊距", self.v_x, 0, 300, 2)
         self._scale(g, "Y 邊距", self.v_y, 0, 300, 3)
@@ -360,7 +405,7 @@ class App(tk.Tk):
                   wraplength=430, justify="left").grid(row=1, column=0, columnspan=2, sticky="w")
         self._scale(pf, "提示詞大小", self.v_psize, 10, 72, 2)
         self._scale(pf, "側欄寬度 %", self.v_pside, 20, 120, 3)
-        self._scale(pf, "最多行數 (0=全部)", self.v_pmax, 0, 60, 4)
+        self._scale(pf, "最多行數 (0=全部)", self.v_pmax, 0, 200, 4)
         self._scale(pf, "底框透明度", self.v_palpha, 0.0, 1.0, 5, res=0.05)
         ttk.Checkbutton(pf, text="上 / 下：加高畫布（不蓋住原圖）", variable=self.v_pextend).grid(row=6, column=0, columnspan=2, sticky="w")
 
@@ -603,23 +648,51 @@ class App(tk.Tk):
             self.v_font.set(f)
 
     # ---------------- filter ----------------
-    def prompt_band(self, video: Path, width: int, tag: str) -> tuple[str, int, bool]:
+    def _int(self, var, default: int) -> int:
+        try:
+            return int(var.get())
+        except (tk.TclError, ValueError):              # 數值框正在輸入、暫時是空的
+            return default
+
+    def fit_prompt(self, prompt: str, size: int, width: int, height: int) -> tuple[list[str], int, int, bool]:
+        """換行並讓全部行數放得進 height（0 = 不限）：放不下就縮小文字 → (行, 字級, 行高, 放得下)"""
+        lh, font, mx = float(self.v_lh.get()), self.v_font.get().strip(), self._int(self.v_pmax, 0)
+
+        def lay(sz):
+            pitch, margin = max(1, round(sz * lh)), max(10, sz // 2)
+            lines = wrap_text(prompt, sz, width - 2 * margin, font)
+            if mx and len(lines) > mx:
+                lines = lines[:mx]
+                lines[-1] = lines[-1][: max(1, len(lines[-1]) - 1)] + "…"
+            return lines, sz, pitch, not height or len(lines) * pitch + 2 * margin <= height
+        best = lay(size)
+        if best[3]:
+            return best
+        lo, hi = min(size, max(12, round(height / 75))), size - 1      # 再小就看不清楚了
+        best = lay(lo)
+        while best[3] and lo < hi:
+            mid = (lo + hi + 1) // 2
+            t = lay(mid)
+            if t[3]:
+                best, lo = t, mid
+            else:
+                hi = mid - 1
+        return best
+
+    def prompt_band(self, video: Path, width: int, tag: str, height: int = 0) -> tuple[str, int, bool]:
         """Extra canvas above / below with the wrapped prompt → (filter, band height, on top)."""
         where = self.v_prompt_pos.get()
         side = where in ("左側", "右側")
+        self.prompt_note = ""
         prompt = read_meta(video).get("prompt", "") if where != "不加" and (side or is_image(video)) else ""
         if not prompt or width <= 0:
             return "", 0, False
         if side:
-            return self.side_band(prompt, width, where == "左側", tag)
-        size = int(self.v_psize.get())
-        pitch = max(1, round(size * float(self.v_lh.get())))
-        margin = max(8, size // 2)
-        lines = wrap_text(prompt, size, width - 2 * margin, self.v_font.get().strip())
-        mx = int(self.v_pmax.get())
-        if mx and len(lines) > mx:
-            lines = lines[:mx]
-            lines[-1] = lines[-1][: max(1, len(lines[-1]) - 1)] + "…"
+            return self.side_band(prompt, width, where == "左側", tag, height)
+        want = self._int(self.v_psize, 22)
+        lines, size, pitch, _ok = self.fit_prompt(prompt, want, width, 0 if self.v_pextend.get() else height)
+        margin = max(10, size // 2)
+        self.prompt_note = self._note(lines, want, size)
         band = len(lines) * pitch + 2 * margin
         band += band % 2                       # even height keeps yuv420p video happy
         top = where == "最上方"
@@ -628,7 +701,7 @@ class App(tk.Tk):
             parts = [f"pad=iw:ih+{band}:0:{band if top else 0}:color=0x111111"]   # extra strip, picture untouched
         else:
             parts = [f"drawbox=x=0:y={0 if top else f'ih-{band}'}:w=iw:h={band}:color=black@{a:.2f}:t=fill"] if a > 0 else []
-        common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={margin}"]
+        common = ["expansion=none", f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={margin}"]
         if self.v_border.get() > 0:
             common += [f"borderw={max(1, int(self.v_border.get()) - 1)}", "bordercolor=black@0.85"]
         if self.v_font.get().strip():
@@ -641,20 +714,27 @@ class App(tk.Tk):
             parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common, f"y={y}"]))
         return ",".join(parts), band, top
 
-    def side_band(self, prompt: str, width: int, left: bool, tag: str) -> tuple[str, int, str]:
+    @staticmethod
+    def _note(lines, want: int, size: int, wider: int = 0) -> str:
+        t = f"提示詞 {len(lines)} 行"
+        if size != want:
+            t += f"，為放下全部，文字 {want}→{size}"
+        return t + (f"、側欄加寬到 {wider}%" if wider else "")
+
+    def side_band(self, prompt: str, width: int, left: bool, tag: str, height: int = 0) -> tuple[str, int, str]:
         """Prompt beside the picture: canvas widened left / right (never covers the video) → (filter, band, side)."""
-        size = int(self.v_psize.get())
-        pitch = max(1, round(size * float(self.v_lh.get())))
+        want, pct, wider = self._int(self.v_psize, 22), max(20, self._int(self.v_pside, 45)), 0
+        while True:
+            band = max(120, int(width * pct / 100))
+            band += band % 2                                  # even width keeps yuv420p video happy
+            lines, size, pitch, ok = self.fit_prompt(prompt, want, band, height)
+            if ok or pct >= 400:
+                break
+            pct = wider = pct + 15                            # 縮到最小字還放不下就加寬側欄
         margin = max(10, size // 2)
-        band = max(120, int(width * int(self.v_pside.get()) / 100))
-        band += band % 2                                      # even width keeps yuv420p video happy
-        lines = wrap_text(prompt, size, band - 2 * margin, self.v_font.get().strip())
-        mx = int(self.v_pmax.get())
-        if mx and len(lines) > mx:
-            lines = lines[:mx]
-            lines[-1] = lines[-1][: max(1, len(lines[-1]) - 1)] + "…"
+        self.prompt_note = self._note(lines, want, size, wider)
         parts = [f"pad=iw+{band}:ih:{band if left else 0}:0:color=0x111111"]
-        common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}",
+        common = ["expansion=none", f"fontsize={size}", f"fontcolor={self.v_color.get()}",
                   f"x={margin}" if left else f"x=w-{band}+{margin}"]
         if self.v_border.get() > 0:
             common += [f"borderw={max(1, int(self.v_border.get()) - 1)}", "bordercolor=black@0.85"]
@@ -666,15 +746,39 @@ class App(tk.Tk):
             parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common, f"y={margin + i * pitch}"]))
         return ",".join(parts), band, "left" if left else "right"
 
-    def full_filter(self, video: Path, lines: list[str], tag: str, width: int) -> str:
-        band_f, band, where = self.prompt_band(video, width, tag)
-        if where in ("left", "right"):                       # keep the tag on the picture, not on the side band
+    def full_filter(self, video: Path, lines: list[str], tag: str, width: int, height: int = 0) -> str:
+        band_f, band, where = self.prompt_band(video, width, tag, height)
+        if self.v_outside.get() and width > 0:               # 標籤放在整個畫面（含提示詞側欄）的上方 / 下方
+            tag_f = self.outside_band(lines, tag, width + (band if where in ("left", "right") else 0)) if lines else ""
+        elif where in ("left", "right"):                     # keep the tag on the picture, not on the side band
             tag_f = self.filter_for(lines, tag, xshift=band if where == "left" else 0,
                                     xgap=band if where == "right" else 0) if lines else ""
         else:
             top = where is True
             tag_f = self.filter_for(lines, tag, shift=band if top else 0, bottom_gap=0 if top else band) if lines else ""
         return ",".join(x for x in (band_f, tag_f) if x) or "null"
+
+    def outside_band(self, lines: list[str], tag: str, width: int) -> str:
+        """模型標籤放在畫面外：依「位置」加高上方或下方畫布，太長的檔名自動換行"""
+        size = self._int(self.v_size, 24)
+        pitch = max(1, round(size * float(self.v_lh.get())))
+        pos, mx, my = self.v_pos.get(), self._int(self.v_x, 16), self._int(self.v_y, 14)
+        room = max(size * 4, width - 2 * mx)
+        rows = [r for ln in lines for r in wrap_text(ln, size, room, self.v_font.get().strip())]
+        band = len(rows) * pitch + 2 * my
+        band += band % 2
+        top = pos.endswith("上")
+        parts = [f"pad=iw:ih+{band}:0:{band if top else 0}:color=0x111111"]
+        common = ["expansion=none", f"fontsize={size}", f"fontcolor={self.v_color.get()}",
+                  f"x=w-text_w-{mx}" if pos.startswith("右") else f"x={mx}"]
+        if self.v_font.get().strip():
+            common.append(f"fontfile='{ff_path(self.v_font.get().strip())}'")
+        for i, line in enumerate(rows):
+            tf = self.tmpdir / f"text_{tag}_{i}.txt"
+            tf.write_text(line, encoding="utf-8")
+            y = my + i * pitch
+            parts.append("drawtext=" + ":".join([f"textfile='{ff_path(str(tf))}'", *common, f"y={y if top else f'h-{band}+{y}'}"]))
+        return ",".join(parts)
 
     def filter_for(self, lines: list[str], tag: str, shift: int = 0, bottom_gap: int = 0,
                    xshift: int = 0, xgap: int = 0) -> str:
@@ -686,7 +790,7 @@ class App(tk.Tk):
         mx, my, n = int(self.v_x.get()), int(self.v_y.get()), len(lines)
         my_top, my_bot = my + shift, my + bottom_gap
         x_expr = f"w-text_w-{mx + xgap}" if pos.startswith("右") else str(mx + xshift)
-        common = [f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={x_expr}"]
+        common = ["expansion=none", f"fontsize={size}", f"fontcolor={self.v_color.get()}", f"x={x_expr}"]
         if self.v_font.get().strip():
             common.append(f"fontfile='{ff_path(self.v_font.get().strip())}'")
         if self.v_border.get() > 0:
@@ -718,7 +822,7 @@ class App(tk.Tk):
         if not v:
             return
         lines = self.lines_now()
-        vf = self.full_filter(v, lines, "preview", self.dims[0])
+        vf = self.full_filter(v, lines, "preview", *self.dims)
         out = self.tmpdir / "preview.png"
         cw, ch = max(self.canvas.winfo_width() - 4, 200), max(self.canvas.winfo_height() - 4, 150)
         vf += f",scale=w={cw}:h={ch}:force_original_aspect_ratio=decrease"
@@ -728,8 +832,7 @@ class App(tk.Tk):
     def _preview_worker(self, v: Path, vf: str, out: Path, t: float) -> None:
         cmd = [FFMPEG, "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(v),
                "-frames:v", "1", "-vf", vf, str(out)]
-        r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
-        err = r.stderr.strip()
+        err = run_ffmpeg(cmd, self.tmpdir / "preview_filter.txt")
         self.call_soon(lambda: self._show_preview(out, err))
 
     def _show_preview(self, out: Path, err: str) -> None:
@@ -740,7 +843,7 @@ class App(tk.Tk):
             return
         self.preview_img = tk.PhotoImage(file=str(out))
         self.canvas.configure(image=self.preview_img, text="")
-        self.status.configure(text="預覽 OK（正式輸出為原解析度，字體大小以像素計）", foreground="#666")
+        self.status.configure(text="預覽 OK（正式輸出為原解析度，字體大小以像素計）" + (f"\n{self.prompt_note}" if self.prompt_note else ""), foreground="#666")
 
     # ---------------- export ----------------
     def run_export(self, all_files: bool) -> None:
@@ -759,10 +862,10 @@ class App(tk.Tk):
         for i, v in enumerate(targets):
             lines = manual if manual is not None else self.build_lines(v)
             try:
-                width = probe(v)[0]
+                width, height = probe(v)[:2]
             except Exception:  # noqa: BLE001
-                width = 0
-            vf = self.full_filter(v, lines, f"exp{i}", width)
+                width, height = 0, 0
+            vf = self.full_filter(v, lines, f"exp{i}", width, height)
             outdir = Path(outroot) if outroot else v.parent
             jobs.append((v, vf, outdir / f"{v.stem}{suffix}{v.suffix}"))
         threading.Thread(target=self._export_worker, args=(jobs, enc, crf), daemon=True).start()
@@ -784,8 +887,8 @@ class App(tk.Tk):
                        "-movflags", "+faststart", str(out)]
             self.call_soon(lambda i=i, v=v: (self.status.configure(text=f"輸出中 {i+1}/{total}：{v.name}", foreground="#06c"),
                                              self.prog.configure(maximum=total, value=i)))
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", creationflags=NOWIN)
-            if r.returncode == 0:
+            err = run_ffmpeg(cmd, self.tmpdir / f"exp{i}_filter.txt")
+            if not err:
                 ok += 1
                 meta = meta_for(v)
                 if meta:  # keep the meta next to the tagged copy too
@@ -794,7 +897,7 @@ class App(tk.Tk):
                     except OSError:
                         pass
             else:
-                fail.append(f"{v.name}: {r.stderr.strip()[-200:]}")
+                fail.append(f"{v.name}: {err[-200:]}")
         msg = f"完成 {ok}/{total}" + ("\n\n失敗：\n" + "\n".join(fail) if fail else "")
         self.call_soon(lambda: (self.prog.configure(value=total),
                                 self.status.configure(text=msg.splitlines()[0], foreground="#080" if not fail else "#c00"),
@@ -803,7 +906,7 @@ class App(tk.Tk):
     # ---------------- settings ----------------
     def _setting_vars(self) -> dict:
         return {"font": self.v_font, "size": self.v_size, "color": self.v_color, "x": self.v_x, "y": self.v_y,
-                "line_height": self.v_lh, "position": self.v_pos, "box": self.v_box, "box_alpha": self.v_box_alpha,
+                "line_height": self.v_lh, "position": self.v_pos, "outside": self.v_outside, "box": self.v_box, "box_alpha": self.v_box_alpha,
                 "border": self.v_border, "show_strength": self.v_strength, "show_ckpt": self.v_show_ckpt,
                 "show_lora": self.v_show_lora, "show_seed": self.v_show_seed, "show_time": self.v_show_time,
                 "show_version": self.v_show_ver, "prompt_position": self.v_prompt_pos, "prompt_size": self.v_psize,
