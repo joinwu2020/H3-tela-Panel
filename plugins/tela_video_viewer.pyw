@@ -2,7 +2,9 @@
 """tela 影片檢視器：讀取整個 output 資料夾的 MP4，顯示內嵌的模型 / LoRA / 完整提示詞，並用 ffmpeg 播放。
 
 - 資料來源：MP4 內嵌的 tela 設定（comment 標籤）；沒有內嵌時改讀同名的 .meta.json / .json
+- 長影片：依 tela 的分窗與 [Shot N] At MM:SS，播放時自動捲到目前的 || 分段 / 鏡頭；雙擊段落可跳到該時間
 - 播放：ffmpeg 解碼畫面到視窗內，ffplay 播放聲音並當時間基準
+- 刪除：影片和同名的 .meta.json / .json 一起移到資源回收筒（Delete 鍵），接著播放下一支
 - 需求：Python 3.8+、ffmpeg / ffprobe / ffplay（PATH、本程式旁邊、或按「ffmpeg 位置」指定）
 - 選用：pip install tkinterdnd2（可把資料夾或影片拖進視窗）
 """
@@ -66,6 +68,100 @@ def split_spec(spec):
     return re.split(r"[\\/]", path)[-1], (parts[0] if parts else "1") or "1", ":".join(parts[1:])
 
 
+# ---------------------------------------------------------------- 提示詞時間軸
+def window_spans(frames, win, overlap=22):
+    """tela 分窗的 [(起, 迄)] 秒；與 tela 相同算法：17 幀 = 5 個 latent，最後一窗貼齊片尾"""
+    lat = lambda n: (n - 5) // 17 * 5 + 2  # noqa: E731
+    total, w = lat(5 + -(-max(0, frames - 5) // 17) * 17), lat(win)
+    if win < 22 or total <= w:
+        return [(0.0, frames / 24)]
+    stride = max(5, (w - max(5, round(overlap * 5 / 17)) + 2) // 5 * 5)
+    return [(x * 3.4 / 24, min(frames, x * 3.4 + win) / 24) for x in [*range(0, total - w, stride), total - w]]
+
+
+SHOT_RE = re.compile(r"\[\s*(?:Shot|鏡頭|镜头)\s*(\d+)\s*\]", re.I)
+AT_RE = re.compile(r"[\s,:：(\[]*(?:At\s+)?(?:(\d+):(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*s?\s*[-–~]\s*\d+(?:\.\d+)?\s*s)", re.I)
+BODY_RE = re.compile(r"^\s*(?:detailed_description|integrated_multimodal_description)\s*:", re.I | re.M)
+NEXT_RE = re.compile(r"^\s*(?:overall_soundscape|non_diegetic_music|retention_analysis|subject_definitions|summary)\s*:", re.I | re.M)
+
+
+def find_shots(text, a, b):
+    """text[a:b] 這一段裡的鏡頭 → [(編號, 相對秒數或 None, 起, 迄)]"""
+    m = BODY_RE.search(text, a, b)
+    if m:                                                      # 只看描述段，前面的 (throughout [Shot 1]) 不算
+        n = NEXT_RE.search(text, m.end(), b)
+        a, b = m.end(), n.start() if n else b
+    out, last = [], 0
+    for m in SHOT_RE.finditer(text, a, b):
+        if int(m.group(1)) > last:                             # 內文再提到前面的鏡頭不算新鏡頭
+            last = int(m.group(1))
+            t = AT_RE.match(text, m.end(), b)
+            sec = None if not t else int(t.group(1)) * 60 + float(t.group(2)) if t.group(1) else float(t.group(3))
+            out.append([last, sec, m.start(), b])
+    for x, y in zip(out, out[1:]):
+        x[3] = y[2]
+    return out
+
+
+def make_timeline(text, plan, dur):
+    """→ ([(起秒, 迄秒, 起字元, 迄字元, 說明)], 是否推估)；只有一個區間時回傳空清單"""
+    frames, win = plan.get("frames") or round(dur * 24), plan.get("win") or 0
+    segs, guess = plan.get("segs"), False
+    if segs:                                                   # --shots 分鏡：每鏡長度已知
+        spans, t = [], 0.0
+        for d in plan["durs"]:
+            spans.append((t, t + d))
+            t += d
+        unit = "鏡頭"
+    else:
+        unit = "窗"
+        spans = window_spans(frames, win, plan.get("overlap", 22)) if win else [(0.0, dur)]
+        sep = r"\|\|" if "||" in text else r"\s\|\s" if len(spans) > 1 and "\n" not in text.strip() else None
+        cuts = [(m.start(), m.end()) for m in re.finditer(sep, text)] if sep else []
+        segs = list(zip([0] + [c[1] for c in cuts], [c[0] for c in cuts] + [len(text)]))
+        segs = [(a, b) for a, b in segs if text[a:b].strip()]
+        if len(segs) > 1 and len(spans) == 1:                  # 沒有分窗紀錄：平均分配
+            guess = True
+            spans = [(dur * i / len(segs), dur * (i + 1) / len(segs)) for i in range(len(segs))]
+    if not segs or dur <= 0:
+        return [], False
+    out = []
+    for i, (t0, t1) in enumerate(spans):
+        a, b = segs[min(i, len(segs) - 1)]                     # 窗比段多時，tela 重複最後一段
+        a += len(text[a:b]) - len(text[a:b].lstrip())
+        b = a + len(text[a:b].rstrip())
+        lo = (t0 + spans[i - 1][1]) / 2 if i else 0.0          # 重疊區的中點換窗
+        hi = (spans[i + 1][0] + t1) / 2 if i + 1 < len(spans) else max(dur, t1)
+        head = f"第 {i + 1}/{len(spans)} {unit}" if len(spans) > 1 else ""
+        shots = find_shots(text, a, b)
+        if not shots:
+            out.append((lo, hi, a, b, head))
+            continue
+        ts = [x[1] for x in shots]
+        # 時間預設以窗開頭為 0；rope=global 或寫的時間超過窗長時，視為整支影片的時間
+        base = 0.0 if plan.get("global") or any(x is not None and x > t1 - t0 + 0.5 for x in ts) else t0
+        ts = [base + x if x is not None else None for x in ts]
+        ts[0] = t0 if ts[0] is None else ts[0]
+        for k in range(1, len(ts)):                            # 沒寫時間的鏡頭：在前後已知時間之間平均分配
+            if ts[k] is None:
+                n = next((q for q in range(k, len(ts)) if ts[q] is not None), len(ts))
+                ts[k] = ts[k - 1] + ((ts[n] if n < len(ts) else t1) - ts[k - 1]) / (n - k + 1)
+                guess = True
+        for k, x in enumerate(shots):
+            u = lo if k == 0 else max(lo, ts[k])
+            v = min(hi, ts[k + 1]) if k + 1 < len(ts) else hi
+            if v - u > 0.02:
+                out.append((u, v, x[2], x[2] + len(text[x[2]:x[3]].rstrip()), f"{head} [Shot {x[0]}]".strip()))
+    return (out, guess) if len({x[2] for x in out}) > 1 else ([], False)
+
+
+def num(v, default=0):
+    try:
+        return int(float(v))
+    except (TypeError, ValueError):
+        return default
+
+
 def from_spec(j):
     """tela 內嵌的 RenderSpec"""
     opts = [o.split("=", 1) for o in j.get("options") or [] if isinstance(o, str) and "=" in o]
@@ -94,11 +190,20 @@ def from_spec(j):
         if v not in (None, ""):
             par.append(f"{label} {v}")
     refs = [base(re.sub(r":(?:[\d.]+mp|\d+x\d+|match|max|prompt|w[\d,\-]+)(?=:|$)", "", str(r))) for r in j.get("refs") or []]
-    prompt = str(j.get("prompt") or "")
+    prompt = str(j.get("prompt") or "").replace("\r\n", "\n")
+    plan = {"frames": num(j.get("frames")), "win": num(one.get("window-frames")), "overlap": num(one.get("window-overlap"), 22),
+            "global": one.get("window-rope") == "global"}
     if not prompt and isinstance(j.get("shots"), list):
-        prompt = "\n\n".join(f"[鏡頭 {i + 1}]\n{x.get('prompt', '')}" for i, x in enumerate(j["shots"]) if isinstance(x, dict))
+        segs, durs = [], []
+        for i, x in enumerate(x for x in j["shots"] if isinstance(x, dict)):
+            prompt += ("\n\n" if prompt else "") + f"── 分鏡 {i + 1} ──\n"
+            body = str(x.get("prompt") or "").replace("\r\n", "\n")
+            segs.append((len(prompt), len(prompt) + len(body)))
+            prompt += body
+            durs.append((num(x.get("frames")) or num(float(x.get("seconds") or 0) * 24) or num(j.get("frames")) or 124) / 24)
+        plan = {"segs": segs, "durs": durs}
     return {"models": models, "prompt": prompt, "neg": str(j.get("prompt_neg") or one.get("prompt-neg") or ""),
-            "params": par, "refs": refs, "source": "影片內嵌"}
+            "params": par, "refs": refs, "source": "影片內嵌", "plan": plan}
 
 
 def from_panel(j):
@@ -112,14 +217,19 @@ def from_panel(j):
     if j.get("upscaler"):
         models.append(("放大", str(j["upscaler"]), ""))
     par = [f"{a} {j[k]}" for a, k in (("尺寸", "size"), ("seed", "seed"), ("tela", "tela_version")) if j.get(k)]
-    return {"models": models, "prompt": str(j.get("prompt") or ""), "neg": str(j.get("prompt_neg") or ""),
-            "params": par, "refs": [], "source": ".meta.json"}
+    cmd = str((j.get("tela") or {}).get("render_command") or "") if isinstance(j.get("tela"), dict) else ""
+    arg = lambda k: num((re.search(rf"--{k}\W+(\d+)", cmd) or [0, 0])[1])  # noqa: E731
+    p = j.get("params") if isinstance(j.get("params"), dict) else {}
+    plan = {"frames": arg("frames") or num(j.get("frames")), "win": arg("window-frames") or num(p.get("window")),
+            "overlap": arg("window-overlap") or 22, "global": bool(re.search(r"--window-rope\W+global", cmd))}
+    return {"models": models, "prompt": str(j.get("prompt") or "").replace("\r\n", "\n"), "neg": str(j.get("prompt_neg") or ""),
+            "params": par, "refs": [], "source": ".meta.json", "plan": plan}
 
 
 def read_info(path, ffprobe):
     """影片資訊 + tela 設定。讀不到時 err 有說明，不丟例外"""
     d = {"w": 0, "h": 0, "fps": 24.0, "dur": 0.0, "audio": False, "models": [], "prompt": "", "neg": "",
-         "params": [], "refs": [], "source": "", "err": ""}
+         "params": [], "refs": [], "source": "", "err": "", "timeline": [], "guess": False}
     tag = ""
     try:
         r = subprocess.run([ffprobe, "-v", "error", "-show_format", "-show_streams", "-of", "json", str(path)],
@@ -162,10 +272,49 @@ def read_info(path, ffprobe):
         if not got:
             got = alt
         else:
-            got["models"], got["prompt"] = got["models"] or alt["models"], got["prompt"] or alt["prompt"]
+            if not got["prompt"]:
+                got["prompt"], got["plan"] = alt["prompt"], alt["plan"]
+            got["models"] = got["models"] or alt["models"]
     if got:
         d.update(got)
+        try:
+            d["timeline"], d["guess"] = make_timeline(got["prompt"], got["plan"], d["dur"])
+        except (ValueError, IndexError, TypeError, ZeroDivisionError):
+            pass                                               # 提示詞格式特殊：只是不能跟隨，其他照常
     return d
+
+
+def sidecars(p):
+    return [x for x in (p.with_name(p.stem + ".meta.json"), p.with_suffix(".json")) if x.is_file()]
+
+
+def to_trash(paths):
+    """移到資源回收筒；失敗丟 OSError"""
+    paths = [os.path.abspath(str(p)) for p in paths]
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Op(ctypes.Structure):
+            _fields_ = [("hwnd", wintypes.HWND), ("wFunc", wintypes.UINT), ("pFrom", ctypes.c_void_p),
+                        ("pTo", ctypes.c_void_p), ("fFlags", ctypes.c_ushort), ("aborted", wintypes.BOOL),
+                        ("maps", ctypes.c_void_p), ("title", ctypes.c_void_p)]
+        buf = ctypes.create_unicode_buffer("\0".join(paths) + "\0")       # 結尾要有兩個 \0
+        # 可復原 | 不再詢問 | 不顯示進度 | 不顯示錯誤視窗 | 無法放進回收筒（網路磁碟等）時先警告
+        op = Op(None, 3, ctypes.addressof(buf), None, 0x40 | 0x10 | 0x4 | 0x400 | 0x4000, 0, None, None)
+        rc = ctypes.windll.shell32.SHFileOperationW(ctypes.byref(op))
+        if op.aborted:
+            raise OSError("已取消")
+        if rc:
+            raise OSError("檔案正在使用中" if rc == 32 else f"Windows 錯誤代碼 {rc}")
+    elif sys.platform == "darwin":
+        for p in paths:
+            dst = Path.home() / ".Trash" / os.path.basename(p)
+            shutil.move(p, str(dst if not dst.exists() else dst.with_name(f"{int(time.time())}_{dst.name}")))
+    else:
+        r = subprocess.run(["gio", "trash", *paths], capture_output=True, text=True)
+        if r.returncode:
+            raise OSError(r.stderr.strip() or "無法移到垃圾桶")
 
 
 def hms(t):
@@ -411,6 +560,7 @@ class Player(ttk.Frame):
         self.cv.itemconfigure(self.item, image=self.img)
         self.pos = fr[0]
         self._ui(False)
+        self.app.follow(self.pos)
 
     def _ui(self, button=True):
         if button:
@@ -495,6 +645,7 @@ class App(BaseTk):
         self.bind("<space>", self._key(lambda: self.player.toggle()))
         self.bind("<Left>", self._key(lambda: self.player.jump(-3)))
         self.bind("<Right>", self._key(lambda: self.player.jump(3)))
+        self.bind("<Delete>", self._key(self.delete))
         self.bind("<F5>", lambda e: self.refresh())
         self.after(50, self._pump)
         self.after(150, self._first)
@@ -521,9 +672,11 @@ class App(BaseTk):
     def _build(self):
         top = ttk.Frame(self, padding=(8, 8, 8, 4))
         top.pack(fill="x")
-        for text, cmd in (("資料夾", self.pick_folder), ("檔案", self.pick_files), ("重新整理", self.refresh),
+        for text, cmd in (("資料夾", self.pick_folder), ("檔案", self.pick_files), ("重新整理", self.refresh), ("刪除", self.delete),
                           ("開啟所在位置", self.reveal), ("ffmpeg 位置", self.pick_ffmpeg)):
             ttk.Button(top, text=text, command=cmd).pack(side="left", padx=(0, 4))
+        self.ask = tk.BooleanVar(value=bool(self.cfg.get("confirm_delete", True)))
+        ttk.Checkbutton(top, text="刪除前確認", variable=self.ask).pack(side="left", padx=4)
         self.status = ttk.Label(top, text="", foreground="#666")
         self.status.pack(side="left", padx=8)
 
@@ -554,10 +707,17 @@ class App(BaseTk):
         mid.add(b, weight=1)
         c = ttk.Frame(mid)
         self._head(c, "完整提示詞", (("複製", self.copy_prompt),))
+        self.follow_row = ttk.Frame(c)
+        self.follow_on = tk.BooleanVar(value=bool(self.cfg.get("follow", True)))
+        ttk.Checkbutton(self.follow_row, text="跟隨播放", variable=self.follow_on,
+                        command=lambda: self.follow(self.player.pos, True)).pack(side="left")
+        self.follow_lbl = ttk.Label(self.follow_row, text="", foreground="#0a5ca8")
+        self.follow_lbl.pack(side="left", padx=6)
+        self.region = None
         self.params = ttk.Label(c, text="", foreground="#666", justify="left")
         self.params.pack(side="bottom", fill="x", pady=(4, 0))
         self.params.bind("<Configure>", lambda e: self.params.configure(wraplength=max(120, e.width - 8)))
-        box = ttk.Frame(c)
+        box = self.prompt_box = ttk.Frame(c)
         box.pack(fill="both", expand=True)
         sb = ttk.Scrollbar(box, orient="vertical")
         sb.pack(side="right", fill="y")
@@ -566,6 +726,9 @@ class App(BaseTk):
         self.prompt.pack(side="left", fill="both", expand=True)
         sb.configure(command=self.prompt.yview)
         self.prompt.tag_configure("h", foreground="#0a5ca8")
+        self.prompt.tag_configure("now", background="#fff0b3", foreground="#000")
+        self.prompt.tag_raise("sel")
+        self.prompt.bind("<Double-1>", self._jump_to_text)
         self.prompt.configure(state="disabled")
         self.prompt.bind("<Button-1>", lambda e: self.prompt.focus_set())
         mid.add(c, weight=3)
@@ -835,6 +998,43 @@ class App(BaseTk):
             self.params.configure(text="")
         self.prompt.configure(state="disabled")
 
+        self.region = None
+        if i and i["timeline"]:
+            self.follow_row.pack(fill="x", pady=(0, 3), before=self.prompt_box)
+            self.follow(0.0, True)
+        else:
+            self.follow_row.pack_forget()
+
+    # -- 提示詞跟隨播放
+    def follow(self, t, force=False):
+        """標示目前秒數對應的 || 分段 / [Shot]，換段時捲動過去（同一段內可以自由捲動）"""
+        i = self._info(self.current) if force and self.current else getattr(self.player, "info", None)
+        tl = i["timeline"] if i else []
+        if not tl:
+            return
+        k = next((n for n, x in enumerate(tl) if t < x[1]), len(tl) - 1)
+        if k == self.region and not force:
+            return
+        self.region = k
+        t0, t1, a, b, label = tl[k]
+        self.prompt.tag_remove("now", "1.0", "end")
+        self.follow_lbl.configure(text=f"{label}　{hms(t0)}–{hms(t1)}" + ("（推估）" if i["guess"] else ""))
+        if self.follow_on.get():
+            self.prompt.tag_add("now", f"1.0+{a}c", f"1.0+{b}c")
+            self.prompt.yview(f"1.0+{a}c")
+
+    def _jump_to_text(self, e):
+        """雙擊提示詞的某一段 → 影片跳到那一段"""
+        i = self.player.info
+        if not i or not i["timeline"]:
+            return None
+        n = len(self.prompt.get("1.0", self.prompt.index(f"@{e.x},{e.y}")))
+        hit = [x for x in i["timeline"] if x[2] <= n < x[3]]
+        if not hit:
+            return None
+        self.player.start(hit[0][0] + 0.02, paused=not self.player.playing)
+        return "break"
+
     # -- 複製 / 開啟
     def _copy(self, text, what):
         if text:
@@ -855,6 +1055,57 @@ class App(BaseTk):
         r = self.models.identify_row(e.y)
         if r:
             self._copy(str(self.models.set(r, "file")), "檔名")
+
+    def delete(self):
+        """影片 + 同名 JSON 移到資源回收筒，接著選下一支"""
+        p = self.current
+        if not p or str(p) not in self.list.selection():
+            return
+        files = ([p] if p.is_file() else []) + sidecars(p)
+        if files and self.ask.get() and not messagebox.askokcancel(
+                APP, "移到資源回收筒？\n\n" + "\n".join(x.name for x in files), parent=self):
+            return
+        rows = self.list.get_children()
+        i = rows.index(str(p))
+        self.player.close()                                    # 先停止播放，Windows 才能刪除
+        err = ""
+        for n in range(4):                                     # 背景讀取資訊時可能短暫占用
+            try:
+                left = [x for x in files if x.exists()]
+                if left:
+                    to_trash(left)
+                err = ""
+                break
+            except OSError as e:
+                err = str(e)
+                if err == "已取消":
+                    break
+                time.sleep(0.25)
+        if p.is_file():
+            if err != "已取消":
+                messagebox.showerror(APP, f"無法刪除 {p.name}\n{err}", parent=self)
+            info = self._info(p)
+            if info:
+                self.player.open(p, info)
+            return
+        self.files = [x for x in self.files if x != p]
+        self.cache.pop(str(p), None)
+        self.current = None
+        self.list.delete(str(p))
+        rows = self.list.get_children()
+        self._count()
+        if rows:
+            nxt = rows[min(i, len(rows) - 1)]
+            self.list.selection_set(nxt)
+            self.list.focus(nxt)
+            self.list.see(nxt)
+            self.list.focus_set()
+        else:
+            self._show_info(None)
+            self.title(APP)
+        left = [x.name for x in files if x.exists()]
+        if left:
+            messagebox.showwarning(APP, "影片已刪除，但這些檔案沒有刪掉：\n" + "\n".join(left), parent=self)
 
     def reveal(self):
         if not self.current:
@@ -881,7 +1132,7 @@ class App(BaseTk):
         self.player._kill()
         w = max(1, self.pw.winfo_width())
         self.cfg.update(geometry=f"{self.winfo_width()}x{self.winfo_height()}", volume=self.player.vol.get(),
-                        loop=self.player.loop.get(), sash=[self.pw.sashpos(0) / w, self.pw.sashpos(1) / w])
+                        loop=self.player.loop.get(), confirm_delete=self.ask.get(), follow=self.follow_on.get(), sash=[self.pw.sashpos(0) / w, self.pw.sashpos(1) / w])
         save_cfg(self.cfg)
         self.pool.shutdown(wait=False)
         self.destroy()
