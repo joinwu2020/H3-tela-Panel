@@ -365,6 +365,15 @@ class ScrollFrame(ttk.Frame):
         self.canvas.yview_scroll(step * 3, "units")
 
 
+def refit(w) -> None:
+    """After a fold opened or closed inside a ScrollFrame: Tk reports no size change there because the frame has a fixed
+    height, so without this the prompt box is squeezed away instead of the page getting a scroll bar."""
+    while w is not None and not isinstance(w, ScrollFrame):
+        w = w.master
+    if w is not None:
+        w.after_idle(lambda: (w.update_idletasks(), w._fit()))
+
+
 def stop_button(master, app) -> ttk.Button:
     """'■ Stop tela' for every tab: kills the running tela.exe at once (queued jobs keep waiting).
     Enabled only while a job runs."""
@@ -748,6 +757,35 @@ class ModeForm(ttk.Frame):
         enable_text_drop(self.prompt)
         self.rowconfigure(r, weight=1)
         r += 1
+        if self.mode in ("img", "ideo"):                 # multi-view character sheet templates
+            from . import sheets
+            sh = ttk.Frame(self)
+            sh.grid(row=r, column=1, columnspan=2, sticky="ew", pady=(0, 4))
+            ttk.Label(sh, text=self.t("sheet_tpl")).pack(side="left")
+            self._sheet_ids = list(sheets.LAYOUTS)
+            self.sheet_box = ttk.Combobox(sh, state="readonly", width=34, values=[self.t("sheet_" + k) for k in self._sheet_ids])
+            self.sheet_box.current(0)
+            self.sheet_box.pack(side="left", padx=6)
+            ttk.Button(sh, text=self.t("sheet_apply"), command=self.apply_sheet).pack(side="left")
+            self.sheet_msg = ttk.Label(sh, text=self.t("sheet_hint"), foreground="#888", wraplength=560, justify="left")
+            self.sheet_msg.pack(side="left", padx=8)
+            r += 1
+            pv = ttk.Frame(self)                         # single views of the latest sheet
+            pv.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=(0, 4))
+            pb = ttk.Frame(pv)
+            pb.pack(fill="x")
+            self.sheet_btn = ttk.Button(pb, text=self.t("sheet_show"), command=self.toggle_sheet)
+            self.sheet_btn.pack(side="left")
+            self.sheet_info = ttk.Label(pb, text="", foreground="#06c")
+            self.sheet_info.pack(side="left", padx=8)
+            self.sheet_dir = ttk.Button(pb, text=self.t("sheet_folder"),
+                                        command=lambda: open_path(str(sheets.folder(self._sheet_rec))))
+            self.sheet_gal = sheets.Gallery(pv, lambda it: open_path(it["path"]))
+            self.sheet_gal.cv.configure(height=380)
+            self._sheet_rec = None
+            self.app.on_event(lambda kind, job: kind == "finished" and job.get("mode") == self.mode
+                              and sheets.usable(job) and self.show_sheet(job))
+            r += 1
         ef = ttk.Frame(self)
         ef.grid(row=r, column=1, columnspan=2, sticky="ew")
         self.enh_btn = ttk.Button(ef, text=self.t("enhance"), command=self.enhance)
@@ -798,6 +836,7 @@ class ModeForm(ttk.Frame):
         else:
             self.adv.grid_remove()
             self.adv_btn.configure(text="▸ " + self.t("adv_options") + "    " + self._summary())
+        refit(self)
 
     # ---- models
     def refresh_models(self, force: bool = False) -> None:
@@ -1006,6 +1045,60 @@ class ModeForm(ttk.Frame):
         else:
             msg = core.error_text(self.t, e)
         messagebox.showerror(self.t("app_title"), msg, parent=self)
+
+    def apply_sheet(self) -> None:
+        """Wrap the character description in the prompt box with the chosen multi-view layout; 16:9 at a large size."""
+        from . import sheets
+        def say(key, bad=False):
+            self.sheet_msg.configure(text=self.t(key), foreground="#c00" if bad else "#080")
+        if self.widgets["pics"].get():
+            return say("sheet_no_pics", True)
+        desc = sheets.strip(self.prompt.get("1.0", "end"))
+        if not desc:
+            return say("sheet_need_desc", True)
+        self.prompt.delete("1.0", "end")
+        self.prompt.insert("1.0", sheets.build(self._sheet_ids[self.sheet_box.current()], desc))
+        self.widgets["ratio"].set("16:9")
+        self.widgets["mp" if self.mode == "img" else "ideo_mp"].set("8" if self.mode == "img" else "4")
+        if self.mode == "ideo":
+            self.widgets["task"].set("t2i")
+        self._toggle_adv(init=True)                    # refresh the summary of the folded options
+        say("sheet_ready")
+
+    def toggle_sheet(self) -> None:
+        """Preview on / off; opening it shows the latest template picture of this tab."""
+        from . import sheets
+        if self.sheet_gal.winfo_manager():
+            self.sheet_gal.pack_forget()
+            self.sheet_dir.pack_forget()
+            self.sheet_info.configure(text="")
+            self.sheet_btn.configure(text=self.t("sheet_show"))
+            refit(self)
+            return
+        rec = next((r for r in self.app.queue.history if r.get("mode") == self.mode and sheets.usable(r)), None)
+        if rec:
+            self.show_sheet(rec)
+        else:
+            self.sheet_info.configure(text=self.t("sheet_none"))
+
+    def show_sheet(self, rec: dict) -> None:
+        import threading
+        from . import sheets
+        self._sheet_rec = rec
+        self.sheet_btn.configure(text=self.t("sheet_hide"))
+        self.sheet_info.configure(text=Path(rec["out"]).name)
+        self.sheet_dir.pack(side="right")
+        self.sheet_gal.pack(fill="both", expand=True, pady=(4, 0))
+        self.sheet_gal.show([], self.t("sheet_loading"))
+        refit(self)
+
+        def work():
+            try:
+                items, note = sheets.tiles(rec, self.t), ""
+            except Exception as e:  # noqa: BLE001 - a preview must never disturb the form
+                items, note = [], str(e)
+            self.app.call_soon(lambda: self._sheet_rec is rec and self.sheet_gal.show(items, note))
+        threading.Thread(target=work, daemon=True).start()
 
     def enhance(self) -> None:
         """Send the short prompt (+ reference images) to the T8 node; put the result back into the prompt box."""

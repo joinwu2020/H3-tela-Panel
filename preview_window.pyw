@@ -3,12 +3,13 @@
 
 Started by H3 Panel when a `tela render --preview on` job begins. It only reads data/preview/current.json
 (written by the panel) a few times per second and draws the low-resolution frame tela sends while sampling,
-so you can see early whether the video is going the right way. Closing it never affects the panel or the job.
+so you can see early whether the video is going the right way. Upscale jobs show a before / after picture instead. Closing it never affects the panel or the job.
 """
 import json
 import os
 import subprocess
 import sys
+import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
@@ -49,7 +50,6 @@ class Preview:
         bar = ttk.Frame(self.root, padding=4)
         bar.pack(fill="x")
         self.info = ttk.Label(bar, text=self.t["pv_wait"])
-        self.info.pack(side="left")
         self.top = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text=self.t["pv_top"], variable=self.top,
                         command=lambda: self.root.attributes("-topmost", self.top.get())).pack(side="right")
@@ -60,9 +60,13 @@ class Preview:
         self.open_btn.pack(side="right", padx=6)
         self.stop_btn = ttk.Button(bar, text="■ " + self.t["pv_stop"], command=self.stop, state="disabled")
         self.stop_btn.pack(side="right")
+        self.info.pack(side="left", fill="x", expand=True)          # last: a long file name must not push the buttons out
         self.txt = tk.Text(self.root, bg="#0b0f17", fg="#cbd5e1", bd=0, highlightthickness=0, wrap="none",
                            font=("Consolas", 6), state="disabled", cursor="arrow")
         self.txt.pack(fill="both", expand=True)
+        self.pic = tk.Label(self.root, bg="#0b0f17", bd=0)      # upscale jobs: a real picture, fitted to the window
+        self.pic.bind("<Configure>", lambda _e: self.fit_pic())
+        self.pic_key, self.photo = None, None
         self.root.attributes("-topmost", True)
         self.tags: set[str] = set()
         self.stopping = ""
@@ -77,14 +81,55 @@ class Preview:
                 self.mtime = m
                 self.data = json.loads(FILE.read_text(encoding="utf-8"))
                 self.redraw()
+            elif self.data.get("started") and self.data.get("state") == "running":
+                self.head()
         except (OSError, ValueError):
             pass
         self.root.after(300, self.poll)
 
+    def head(self) -> None:
+        d, state = self.data, self.data.get("state", "")
+        if self.stopping and self.stopping == d.get("id") and state == "running":
+            return
+        run = ""
+        if d.get("started") and state == "running":
+            sec = max(0, int(time.time() - d["started"]))
+            run = f" {sec // 60}:{sec % 60:02d}"
+        self.info.configure(text=f"{self.t.get('pv_' + state, state)}{run} · {d.get('title', '')}" if d else self.t["pv_wait"])
+
+    def fit_pic(self, force: bool = False) -> None:
+        """Shrink (never enlarge) the picture to the space in the window."""
+        path = self.data.get("image")
+        w, h = self.pic.winfo_width(), self.pic.winfo_height()
+        if not path or w < 20 or h < 20 or (not force and self.pic_key == (path, w, h)):
+            return
+        self.pic_key = (path, w, h)
+        try:
+            try:
+                from PIL import Image, ImageTk
+                im = Image.open(path).convert("RGB")
+                im.thumbnail((w, h), Image.LANCZOS)
+                self.photo = ImageTk.PhotoImage(im)
+            except ImportError:
+                im = tk.PhotoImage(file=path)
+                k = max(-(-im.width() // w), -(-im.height() // h), 1)
+                self.photo = im.subsample(k) if k > 1 else im
+            self.pic.configure(image=self.photo)
+        except (OSError, tk.TclError):
+            pass
+
     def redraw(self) -> None:
         d = self.data
         state = d.get("state", "")
-        self.info.configure(text=f"{self.t.get('pv_' + state, state)} · {d.get('title', '')}" if d else self.t["pv_wait"])
+        self.head()
+        if d.get("image"):
+            self.txt.pack_configure(fill="x", expand=False)
+            self.txt.configure(height=len(d.get("rows") or []) or 1)
+            self.pic.pack(fill="both", expand=True)
+            self.fit_pic(force=True)
+        elif self.pic.winfo_manager():
+            self.pic.pack_forget()
+            self.txt.pack_configure(fill="both", expand=True)
         self.open_btn.configure(state="normal" if state == "done" and d.get("out") else "disabled")
         if state != "running":
             self.stopping = ""
@@ -93,6 +138,8 @@ class Preview:
             size = max(3, min(14, int(self.zoom.get())))
         except (tk.TclError, ValueError):
             size = 6
+        if d.get("image"):
+            size = 11                                  # status line, not a picture made of characters
         self.txt.configure(font=("Consolas", size), state="normal")
         self.txt.delete("1.0", "end")
         for row in d.get("rows") or []:

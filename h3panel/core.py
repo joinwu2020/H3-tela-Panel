@@ -366,6 +366,107 @@ def find_latent_upscaler(kind: str, s: "Settings") -> str:
     return ""
 
 
+def _st_header(p: Path) -> dict[str, Any]:
+    """safetensors header (tensor name -> {dtype, shape}); {} when the file is not readable."""
+    try:
+        with open(p, "rb") as fh:
+            n = int.from_bytes(fh.read(8), "little")
+            return json.loads(fh.read(n)) if 0 < n < 100 * 2**20 else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _upscale_roots(s: "Settings") -> list[Path]:
+    """The panel's model folder first, then the places tela searches by itself."""
+    home, env = Path.home(), os.environ
+    hub = Path(env.get("HF_HUB_CACHE") or Path(env.get("HF_HOME") or home / ".cache" / "huggingface") / "hub")
+    c = [models_dir(s), *(Path(env[k]) for k in ("TELA_MODELS", "COMFYUI_MODELS") if env.get(k)), home / ".tela" / "models",
+         home / "ComfyUI" / "models", home / "Documents" / "ComfyUI" / "models", *hub.glob("models--*/snapshots/*")]
+    return [p for p in dict.fromkeys(c) if p.is_dir()]
+
+
+def _seedvr2_ok(h: dict[str, Any]) -> bool:
+    """tela needs the Comfy-Org layout: text conditioning inside the file and INT8 / BF16 / FP16 weights (no fp8, nvfp4)."""
+    if not any(k.endswith("positive_conditioning") for k in h):
+        return False
+    qkv = next((v for k, v in h.items() if re.search(r"blocks\.0\.attn\.proj_qkv\.(vid|all)\.weight$", k)), {})
+    return qkv.get("dtype") in ("I8", "F16", "BF16", "F32")
+
+
+def resolve_upscaler(spec: str, s: "Settings") -> tuple[str, list[str]]:
+    """--upscaler alias -> (spec with full file paths, extra flags). tela only looks in its own default folders unless it
+    gets --models, so a ComfyUI folder elsewhere is never found; seedvr2 also needs the right kind of file."""
+    name, _, mods = spec.partition(":")
+    root = models_dir(s)
+    flags = ["--models", ascii_path(str(root), s)]
+    low = name.lower()
+    if low.startswith("relayvsr"):
+        x = "x4" if "x4" in low else "x2"
+        has = any(f.name.lower().startswith(f"relayvsr_{x}") for d in ("diffusion_models", "upscale_models")
+                  for f in (root / d).glob("*.safetensors"))
+        return spec, flags if has and any((root / "vae").rglob("relayvsr_flash_vae*.safetensors")) else []
+    if low not in ("seedvr2", "seedvr2-3b", "seedvr2-7b"):
+        return spec, []
+    size = "7b" if low.endswith("7b") else "3b"
+    roots = _upscale_roots(s)
+
+    def files(folders):
+        seen = []
+        for r in roots:
+            for d in folders:
+                if (r / d).is_dir():
+                    seen += [f for f in sorted((r / d).rglob("*.safetensors")) if f not in seen]
+        return seen
+    cand = [f for f in files(("diffusion_models", "upscale_models", "SEEDVR2"))
+            if "seedvr2" in f.name.lower() and size in f.name.lower() and "vae" not in f.name.lower()]
+    good = [f for f in cand if _seedvr2_ok(_st_header(f))]
+    want = "seedvr2_7b_sharp_fp16.safetensors" if size == "7b" else "seedvr2_3b_int8_convrot.safetensors"
+    if not good:
+        raise JobError(f"err_up_format:{cand[0].name}|{want}" if cand else f"err_up_missing:{want}|{root}")
+    order = ("sharp", "int8") if size == "7b" else ("int8", "fp16")
+    good.sort(key=lambda f: next((i for i, k in enumerate(order) if k in f.name.lower()), 9))
+    vae = ""
+    if "vae=" not in mods:
+        vf = [f for f in files(("vae", "SEEDVR2")) if "ema_vae" in f.name.lower()]
+        vf = [f for f in vf if {"encoder.conv_in.weight", "decoder.conv_out.weight"} <= _st_header(f).keys()]
+        if not vf:
+            raise JobError(f"err_up_missing:seedvr2_ema_vae_fp16.safetensors|{root / 'vae'}")
+        vae = f"vae={ascii_path(str(vf[0]), s)}"
+    return ":".join(x for x in (ascii_path(str(good[0]), s), mods, vae) if x), flags
+
+
+def free_ram() -> int:
+    """Host RAM tela can still get, in bytes (the smaller of free physical memory and free commit); 0 = unknown."""
+    try:
+        if os.name == "nt":
+            import ctypes
+
+            class Mem(ctypes.Structure):
+                _fields_ = [("size", ctypes.c_ulong), ("load", ctypes.c_ulong)] + [
+                    (n, ctypes.c_ulonglong) for n in ("total", "avail", "page_total", "page_avail", "v_total", "v_avail", "ext")]
+            m = Mem()
+            m.size = ctypes.sizeof(m)
+            return int(min(m.avail, m.page_avail)) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else 0
+        return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text()).group(1)) * 1024
+    except (OSError, AttributeError, ValueError):
+        return 0
+
+
+UPSCALE_OVERLAP = 8          # frames shared by two neighbouring parts, cross-faded when they are joined
+
+
+def plan_segments(total: int, cap: int, overlap: int = UPSCALE_OVERLAP) -> list[tuple[int, int]]:
+    """[(first frame, length)]: equal parts of 4n+1 frames (SeedVR2's temporal grid), each at most `cap` long."""
+    cap = (cap - 1) // 4 * 4 + 1
+    if total <= cap:
+        return [(0, total)]
+    if cap < overlap * 2 + 1:
+        return []
+    n = -(-(total - overlap) // (cap - overlap))
+    length = min(cap, -(-(-(-(total + (n - 1) * overlap) // n) - 1) // 4) * 4 + 1)
+    return [((total - length) * i // (n - 1), length) for i in range(n)]
+
+
 def refmod_specs(paths: list[str], strength: float, s: "Settings") -> list[str]:
     """--refmod name[:strength]; files inside models/refmods go by name, others by (ASCII) path."""
     out = []
@@ -857,6 +958,10 @@ def need_tela(s: "Settings", ver: tuple) -> None:
 
 def error_text(t: Callable, e: Exception) -> str:
     """JobError code (with its :values) → message in the UI language."""
+    head, _, rest = str(e).partition(":")
+    if head in ("err_up_missing", "err_up_format"):
+        a, _, b = rest.partition("|")
+        return t(head, name=a, dir=b, want=b)
     msg = str(e)
     if msg.startswith("err_need_tela:"):
         _, need, have = msg.split(":")
@@ -1360,10 +1465,14 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
     up = str(v.get("upscaler") or "off").strip()
     chain = ""
     if up and up != "off":
-        if req.get("latent_upscaler") or req.get("latent_out"):
+        still = int(req.get("frames") or 0) == 1 or mode == "img"
+        if up.lower().startswith("seedvr2") and not still:
+            resolve_upscaler(up, s)
+            chain = up          # own job afterwards: long clips are split there, and the finished render stays on disk
+        elif req.get("latent_upscaler") or req.get("latent_out"):
             chain = up          # tela refuses both in one run: pixel upscale runs as a second job afterwards
         else:
-            req["upscaler"] = up
+            req["upscaler"] = resolve_upscaler(up, s)[0]
     return {"profile": profile, "req": req, "prep": prep, "chain_upscale": chain}
 
 
@@ -1452,7 +1561,7 @@ def failure_text(rc: int, tail: list[str], hud: list[str]) -> str:
     if any("win32 error 206" in t for t in errs):
         parts.append("→ Windows 命令列過長：提示詞太長，無法寫進影片中繼資料。設定 → 輸出中繼資料 請改 sidecar 或 none。")
     if not errs:
-        parts.append("（tela 沒有輸出錯誤訊息）")
+        parts.append("（tela 沒有輸出錯誤訊息；可在設定關閉即時預覽再試一次，會顯示完整訊息）")
     rest = [t for t in tail if t not in errs][-12:]
     if rest:
         parts += ["", "--- log ---"] + rest
@@ -2093,7 +2202,8 @@ class Queue:
             tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
             tmp.mkdir(parents=True, exist_ok=True)
             render_to = tmp / out.name
-        cmd = [tela_exe(self.s), "render", "-i", ascii_path(str(p), self.s), "--upscaler", spec, *(extra or []),
+        full, flags = resolve_upscaler(spec, self.s)
+        cmd = [tela_exe(self.s), "render", *flags, "-i", ascii_path(str(p), self.s), "--upscaler", full, *(extra or []),
                "-o", str(render_to)]
         plan = {"profile": {"checkpoint": "", "loras": []}, "req": {"upscaler": spec, "input": str(p),
                                                                    "frames": 1 if image else 0}}
@@ -2346,6 +2456,12 @@ class Queue:
                 cmd[i] = "@" + ascii_path(str(f), self.s)
         if "--metadata" in cmd and str(self.s.get("metadata") or "embed") not in ("sidecar", "none"):
             emit("— 提示詞過長，中繼資料改存同名 .json（寫進影片會超過 Windows 命令列上限）—")
+        if job["mode"] == "upscale":
+            self._up_preview(job, "載入中…")
+            if self._upscale_in_parts(job, cmd, emit, tail):
+                self._up_preview(job, "", final=True)
+                return
+            self._up_preview(job, "放大中（整支一次處理）")
         exe = Path(cmd[0])
         rq = job["plan"]["req"]
         if job["mode"] == "remake" and rq.get("window_frames"):
@@ -2355,6 +2471,8 @@ class Queue:
         pmode = str(self.s.get("preview", "on"))
         pmode = "on" if pmode in ("True", "true") else pmode
         preview = pmode not in ("off", "False", "false", "") and len(cmd) > 1 and cmd[1] == "render"
+        if job["mode"] == "upscale":
+            preview = False           # tela sends no picture here, and its preview screen can swallow the error message
         if preview:
             if "--preview" not in cmd:
                 fps = str(self.s.get("preview_fps") or "").strip()
@@ -2367,6 +2485,8 @@ class Queue:
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
                                      stdin=subprocess.DEVNULL, env=env,
                                      cwd=str(exe.parent) if exe.is_file() else None)
+        if job["mode"] == "upscale" and PREVIEW_LAST.get("id") == job["id"]:
+            write_preview(dict(PREVIEW_LAST))                  # now with the PID, for the Stop button
         if preview:
             _read_hud(self.proc.stdout, emit, job)
         else:
@@ -2390,6 +2510,10 @@ class Queue:
             for t in job["error"].splitlines():
                 if t.strip() and t not in tail:
                     self.on_event("log", {"id": job["id"], "line": t})
+        if job["mode"] == "upscale":
+            if rc == 0 and not job.get("cancel"):
+                self._up_compare(job, job["render_to"])
+            self._up_preview(job, "", final=True)
         if preview:
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
                            "rows": PREVIEW_LAST.get("rows", []), "state": "cancelled" if job.get("cancel") else ("failed" if rc else "done"),
@@ -2462,6 +2586,170 @@ class Queue:
             pp["grid"] = grid                       # tela simply uses the first `grid` frames
         return ascii_path(pp["dst"], self.s) if os.name == "nt" else pp["dst"]
 
+    def _up_preview(self, job: dict, status: str, final: bool = False) -> None:
+        """Preview window for upscale jobs. tela sends progress numbers only, so the panel shows the source picture
+        first and then a 1:1 before / after crop of the latest finished part."""
+        if str(self.s.get("preview", "on")) in ("off", "False", "false", ""):
+            return
+        img = PREVIEW_FILE.parent / f"upscale_{job['id']}.png"
+        if not final and not job.get("_pv"):
+            job["_pv"] = True
+            for old in PREVIEW_FILE.parent.glob("upscale_*.png"):
+                old.unlink(missing_ok=True)
+            img.parent.mkdir(parents=True, exist_ok=True)
+            src = str(job["plan"]["req"].get("input") or "")
+            self._grab([*self._at(src, 0.5), "-vf", "scale=w='min(iw,960)':h='min(ih,720)':force_original_aspect_ratio=decrease"], img)
+            open_preview_window()
+        if final and not status and job.get("_cmp"):
+            status = "左：原片　右：放大後（實際像素局部）"
+        state = "running" if not final else "cancelled" if job.get("cancel") else "failed" if job.get("error") else "done"
+        write_preview({"id": job["id"], "title": f"放大 · {Path(job['out']).name}", "rows": [status] if status else [],
+                       "image": str(img) if img.is_file() else "", "started": job.get("started"), "state": state,
+                       "out": job.get("out", "")})
+
+    def _at(self, path: str, pos: float) -> list[str]:
+        return ["-ss", f"{probe_duration(path, self.s) * pos:.3f}", "-i", path]
+
+    def _grab(self, args: list[str], img: Path) -> None:
+        """One picture through ffmpeg; a preview must never fail the job."""
+        ff = _ff_tool("ffmpeg", self.s)
+        tmp = img.with_name("tmp_" + img.name)
+        try:
+            r = subprocess.run([ff, "-y", "-v", "error", *args, "-frames:v", "1", str(tmp)], capture_output=True,
+                               stdin=subprocess.DEVNULL, creationflags=NOWIN, timeout=60)
+            if r.returncode == 0 and tmp.is_file():
+                tmp.replace(img)
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    def _up_compare(self, job: dict, up: str, src: str = "") -> None:
+        """Left: source enlarged with bicubic, right: tela's result; same spot, real output pixels."""
+        if not job.get("_pv"):
+            return
+        src = src or str(job["plan"]["req"].get("input") or "")
+        d = probe_video(up, self.s)
+        if not d.get("w"):
+            return
+        job["_cmp"] = True
+        w, h = min(d["w"], 480) // 2 * 2, min(d["h"], 640) // 2 * 2
+        crop = f"crop={w}:{h}:(iw-{w})/2:(ih-{h})*0.35"
+        self._grab([*self._at(src, 0.5), *self._at(up, 0.5), "-filter_complex",
+                    f"[0:v]scale={d['w']}:{d['h']}:flags=bicubic,{crop},setsar=1,format=rgb24[a];"
+                    f"[1:v]{crop},setsar=1,format=rgb24,pad=iw+4:ih:4:0:color=0xffd34d[b];[a][b]hstack"],
+                   PREVIEW_FILE.parent / f"upscale_{job['id']}.png")
+
+    def _step(self, cmd: list[str], emit, cwd: str | None = None) -> int:
+        """Run one tela / ffmpeg step of a job; cancel kills it."""
+        self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
+                                     stdin=subprocess.DEVNULL, env=tela_env(), cwd=cwd)
+        if PREVIEW_LAST.get("image") and PREVIEW_LAST.get("state") == "running":
+            write_preview(dict(PREVIEW_LAST))                  # now with the PID, for the Stop button
+        _read_lines(self.proc.stdout, emit)
+        rc = self.proc.wait()
+        self.proc = None
+        return rc
+
+    def _upscale_in_parts(self, job: dict, cmd: list[str], emit, tail: list[str]) -> bool:
+        """SeedVR2 keeps the whole clip in host RAM (about 18 bytes per output pixel and frame). When that does not
+        fit: upscale overlapping parts one by one, cross-fade them together, then add the original sound.
+        False = not needed, run the normal single pass."""
+        spec = str(job["plan"]["req"].get("upscaler") or "")
+        src = str(job["plan"]["req"].get("input") or "")
+        if not spec.lower().startswith("seedvr2") or Path(src).suffix.lower() in EXT["image"]:
+            return False
+        info, total = probe_video(src, self.s), count_frames(src, self.s)
+        ff, ram = _ff_tool("ffmpeg", self.s), free_ram()
+        if not (ff and ram and total > 1 and info.get("w") and info.get("h")):
+            return False
+        m = re.search(r":x([\d.]+)", spec)
+        k = float(m.group(1)) if m else 2.0
+        per = 18 * info["w"] * info["h"] * k * k
+        gb = 2**30
+        budget = max(0.0, (ram - 6 * gb) * 0.85)            # tela keeps 4 GiB free itself; the rest is for its buffers
+        if total * per <= budget:
+            return False
+        cap = min(241, int(budget / per))
+        fps = self._fps_text(src)
+        work = DATA / "upscale" / job["id"]
+        exe = Path(cmd[0])
+        i_src, i_spec, i_out = cmd.index("-i") + 1, cmd.index("--upscaler") + 1, cmd.index("-o") + 1
+        if ":seed=" not in cmd[i_spec]:
+            cmd[i_spec] += ":seed=42"                        # same noise in every part
+        try:
+            while True:
+                parts = plan_segments(total, cap)
+                if not parts:
+                    job["error"] = (f"主記憶體不足：整支需要約 {total * per / gb:.0f} GB，目前可用 {ram / gb:.0f} GB，切段後仍放不下。\n"
+                                    "請關閉其他程式、改用較小的影片或較低倍率，或改用 relayvsr。")
+                    return True
+                emit(f"— 主記憶體：整支約需 {total * per / gb:.0f} GB，可用 {ram / gb:.0f} GB → 自動切成 {len(parts)} 段，"
+                     f"每段 {parts[0][1]} 幀（約 {parts[0][1] * per / gb:.0f} GB），再接合 —")
+                shutil.rmtree(work, ignore_errors=True)
+                work.mkdir(parents=True, exist_ok=True)
+                outs, retry = [], False
+                for n, (a, length) in enumerate(parts):
+                    if job.get("cancel"):
+                        return True
+                    emit(f"— 第 {n + 1}/{len(parts)} 段：第 {a}–{a + length - 1} 幀 —")
+                    self._up_preview(job, f"第 {n + 1}/{len(parts)} 段放大中" + (f"　左：原片　右：放大後（第 {n} 段）" if n else ""))
+                    cut, up = work / f"in_{n}.mp4", work / f"up_{n}.mp4"
+                    rc = self._step([ff, "-y", "-v", "error", "-i", src, "-an", "-sn", "-vf",
+                                     f"trim=start_frame={a}:end_frame={a + length},setpts=N/({fps})/TB", "-r", fps,
+                                     "-c:v", "libx264", "-preset", "ultrafast", "-crf", "1", "-pix_fmt", "yuv420p", str(cut)], emit)
+                    if rc or not cut.is_file():
+                        job["error"] = job.get("error") or "ffmpeg：切段失敗\n" + "\n".join(tail[-6:])
+                        return True
+                    c = list(cmd)
+                    c[i_src], c[i_out] = ascii_path(str(cut), self.s), ascii_path(str(work), self.s) + os.sep + up.name
+                    del tail[:]
+                    rc = self._step([*c[:2], "--crf", "6", *c[2:]], emit, str(exe.parent) if exe.is_file() else None)
+                    if rc == 0 and up.is_file() and not job.get("cancel"):
+                        self._up_compare(job, str(up), str(cut))
+                    cut.unlink(missing_ok=True)
+                    if job.get("cancel"):
+                        return True
+                    if rc or not up.is_file():
+                        if any("host RAM" in t for t in tail) and parts[0][1] > 33:
+                            cap = max(33, parts[0][1] * 2 // 3)        # other programs took memory meanwhile
+                            retry = True
+                            break
+                        job["error"] = failure_text(rc, tail, [])
+                        return True
+                    outs.append(up)
+                if not retry:
+                    break
+                emit("— 記憶體仍不足，改用較短的分段重新開始 —")
+            emit("— 接合分段並加回原本的聲音 —")
+            self._up_preview(job, "接合分段中…　左：原片　右：放大後")
+            num, _, den = fps.partition("/")
+            rate = int(num) / int(den)
+            chain, last = [f"[{n}:v]setpts=N/({fps})/TB,fps={fps},settb=AVTB[p{n}]" for n in range(len(outs))], "[p0]"
+            for n in range(1, len(outs)):
+                shared = parts[n - 1][0] + parts[n - 1][1] - parts[n][0]
+                chain.append(f"{last}[p{n}]xfade=transition=fade:duration={shared / rate:.6f}:offset={parts[n][0] / rate:.6f}[x{n}]")
+                last = f"[x{n}]"
+            args = [ff, "-y", "-v", "error"]
+            for p in outs:
+                args += ["-i", str(p)]
+            out = Path(job["render_to"])
+            rc = self._step([*args, "-i", src, "-filter_complex", ";".join(chain), "-map", last, "-map", f"{len(outs)}:a?",
+                             "-frames:v", str(total), "-c:v", "libx264", "-preset", "medium", "-crf",
+                             str(int(self.s.get("crf") or 12)), "-pix_fmt", "yuv420p", "-c:a", "copy",
+                             "-map_metadata", str(len(outs)), "-movflags", "+faststart", str(out)], emit)
+            if (rc or not out.is_file()) and not job.get("cancel"):
+                out.unlink(missing_ok=True)
+                job["error"] = "ffmpeg：接合失敗\n" + "\n".join(tail[-6:])
+            return True
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+
+    def _fps_text(self, src: str) -> str:
+        """Frame rate as ffprobe's fraction ("24/1", "30000/1001")."""
+        r = subprocess.run([_ff_tool("ffprobe", self.s), "-v", "error", "-select_streams", "v:0", "-show_entries",
+                            "stream=avg_frame_rate", "-of", "csv=p=0", src], capture_output=True, text=True, creationflags=NOWIN)
+        t = (r.stdout or "").strip().strip(",")
+        return t if re.fullmatch(r"[1-9]\d*/[1-9]\d*", t) else "24/1"
+
     def _trim_output(self, job: dict, emit) -> None:
         """Cut a padded render back to the guide's real frame count (exact duration of the source clip)."""
         pp = job["plan"].get("prep") or {}
@@ -2526,8 +2814,8 @@ class Queue:
                             self.submit_upscale(str(out), job["plan"]["chain_upscale"])
                             self.on_event("log", {"id": job["id"], "line": "— pass 2: --upscaler "
                                                   + job["plan"]["chain_upscale"] + " queued —"})
-                        except JobError:
-                            pass
+                        except JobError as e:
+                            self.on_event("log", {"id": job["id"], "line": f"— pass 2 (--upscaler) not queued: {e} —"})
                     try:
                         write_meta(job, self.s, self.serve)
                     except Exception as e:  # noqa: BLE001 - a meta file must never fail the render

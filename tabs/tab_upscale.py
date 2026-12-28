@@ -111,7 +111,7 @@ class UpscaleTab(ttk.Frame):
             try:
                 self.app.queue.submit_upscale(f, spec, extra)
             except core.JobError as e:
-                messagebox.showerror(self.t("tab_upscale"), self.t(str(e)), parent=self)
+                messagebox.showerror(self.t("tab_upscale"), core.error_text(self.t, e), parent=self)
                 return
         self.app.status(self.t("up_queued", n=len(files)))
 

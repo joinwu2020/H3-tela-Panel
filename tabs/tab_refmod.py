@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """RefMod compiler: `tela refmod` bakes pictures / a clip / a voice into a reusable latent (.safetensors in
-models/refmods). Use the result in the Multi-ref and Viggle tabs (RefMod field). Same flags as Tela-H3-Studio v0.4.8."""
+models/refmods). Preview: the sources before compiling, and what a compiled RefMod really contains. Use the result in the Multi-ref and Viggle tabs (RefMod field). Same flags as Tela-H3-Studio v0.4.8."""
 import re
 import subprocess
 import threading
@@ -9,10 +9,25 @@ from pathlib import Path
 from tkinter import ttk
 
 from h3panel import core
-from h3panel.widgets import FileList, open_path
+from h3panel import refmod_view as rv
+from h3panel import sheets
+from h3panel.widgets import FileList, model_picker, open_path
 
 ORDER = 47
 TITLE_KEY = "tab_refmod"
+
+
+def refmod_command(s, items, concept, desc, dtype, name):
+    """items: [(path, size suffix)]"""
+    cmd = [core.tela_exe(s), "refmod", "--models", core.ascii_path(str(core.models_dir(s)), s)]
+    if s.get("text_encoder"):
+        cmd += ["--text-encoder", s["text_encoder"]]
+    for p, size in items:
+        cmd += ["--ref", core.ascii_path(p, s) + size]
+    cmd += ["--concept", concept]
+    if desc:
+        cmd += ["--description", desc]
+    return cmd + ["--dtype", dtype, "--name", name, "-o", name]
 
 
 class RefModTab(ttk.Frame):
@@ -24,8 +39,18 @@ class RefModTab(ttk.Frame):
         ttk.Label(self, text=self.t("rm_hint"), foreground="#666", wraplength=900, justify="left").grid(
             row=r, column=0, columnspan=3, sticky="w", pady=(0, 8))
         r += 1
+        ttk.Label(self, text=self.t("rm_sheet")).grid(row=r, column=0, sticky="w", padx=(0, 8))
+        sb = ttk.Frame(self)                             # multi-view sheets made in the image / Ideogram tabs
+        sb.grid(row=r, column=1, sticky="ew", pady=3)
+        self._sheets = []
+        self.sheet_box = ttk.Combobox(sb, state="readonly", width=44, postcommand=self.list_sheets)
+        self.sheet_box.pack(side="left")
+        ttk.Button(sb, text=self.t("rm_sheet_load"), command=self.load_sheet).pack(side="left", padx=6)
+        self.sheet_msg = ttk.Label(sb, text="", foreground="#06c")
+        self.sheet_msg.pack(side="left", padx=4)
+        r += 1
         ttk.Label(self, text=self.t("rm_items")).grid(row=r, column=0, sticky="nw", padx=(0, 8))
-        self.items = FileList(self, "media", self.t)
+        self.items = FileList(self, "media", self.t, on_change=self.show_sources)
         self.items.grid(row=r, column=1, sticky="ew", pady=3)
         r += 1
         self.name = tk.StringVar()
@@ -49,14 +74,223 @@ class RefModTab(ttk.Frame):
         self.msg = ttk.Label(bar, text="", foreground="#06c")
         self.msg.pack(side="left", padx=8)
         r += 1
-        self.log = tk.Text(self, height=12, bg="#111", fg="#ddd", font=("Consolas", 9))
-        self.log.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
-        self.rowconfigure(r, weight=1)
+        pw = ttk.PanedWindow(self, orient="horizontal")
+        pw.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
+        self.rowconfigure(r, weight=1, minsize=300)
+        box = ttk.LabelFrame(pw, text=self.t("rm_preview"), padding=6)
+        row = ttk.Frame(box)
+        row.pack(fill="x", pady=(0, 4))
+        ttk.Label(row, text=self.t("rm_pick")).pack(side="left", padx=(0, 4))
+        self.pick = model_picker(row, "refmod", self.show_refmod)
+        self.pick.configure(width=20)
+        self.hd = ttk.Button(row, text=self.t("rm_hd"), command=self.decode_hd, state="disabled")
+        self.hd.pack(side="right", padx=(6, 0))
+        self.src_btn = ttk.Button(row, text=self.t("rm_sources"), command=self.show_sources)
+        self.src_btn.pack(side="right", padx=(6, 0))
+        self.pick.pack(side="left", fill="x", expand=True)
+        self.pinfo = ttk.Label(box, text="", foreground="#06c", justify="left")
+        self.pinfo.pack(fill="x")
+        self.pinfo.bind("<Configure>", lambda e: self.pinfo.configure(wraplength=max(120, e.width - 6)))
+        self.gal = rv.Gallery(box, lambda it: it.get("path") and open_path(it["path"]))
+        self.gal.pack(fill="both", expand=True, pady=(4, 0))
+        lf = ttk.LabelFrame(pw, text=self.t("rm_log"), padding=4)
+        sb = ttk.Scrollbar(lf, orient="vertical")
+        sb.pack(side="right", fill="y")
+        self.log = tk.Text(lf, height=8, width=40, bg="#111", fg="#ddd", font=("Consolas", 9), yscrollcommand=sb.set)
+        self.log.pack(side="left", fill="both", expand=True)
+        sb.configure(command=self.log.yview)
+        pw.add(box, weight=3)
+        pw.add(lf, weight=1)
+        self.refmod, self.req = "", 0
+        self.show_sources()
 
     def rdir(self) -> Path:
         d = core.models_dir(self.app.settings) / "refmods"
         d.mkdir(parents=True, exist_ok=True)
         return d
+
+    # ---- multi-view sheets from the image tabs
+    def list_sheets(self):
+        self._sheets = [h for h in self.app.queue.history if h.get("mode") in ("img", "ideo") and sheets.usable(h)]
+        self.sheet_box["values"] = [Path(h["out"]).name for h in self._sheets]
+
+    def load_sheet(self):
+        """Cut the chosen (or the latest) sheet and put its single views into the material list."""
+        want = self.sheet_box.get()
+        self.list_sheets()
+        rec = next((h for h in self._sheets if Path(h["out"]).name == want), self._sheets[0] if self._sheets else None)
+        if rec is None:
+            self.sheet_msg.configure(text=self.t("sheet_none"), foreground="#c00")
+            return
+        self.sheet_box.set(Path(rec["out"]).name)
+        self.sheet_msg.configure(text=self.t("sheet_loading"), foreground="#06c")
+
+        def work():
+            try:
+                items, err = sheets.tiles(rec, self.t), ""
+            except Exception as e:  # noqa: BLE001
+                items, err = [], str(e)
+            self.app.call_soon(lambda: done(items, err))
+
+        def done(items, err):
+            if err:
+                self.sheet_msg.configure(text=err, foreground="#c00")
+                return
+            self.items.set([i["path"] for i in items])
+            self.name.set(Path(rec["out"]).stem)
+            self.concept.set("character")
+            self.desc.set(sheets.strip(rec["values"]["prompt"])[:300])
+            self.sheet_msg.configure(text=self.t("rm_sheet_ok", n=len(items)), foreground="#080")
+
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- preview
+    def _load(self, work, done):
+        """work() in a thread, done(result) on the UI thread unless something newer was asked for meanwhile."""
+        self.req += 1
+        n = self.req
+
+        def run():
+            try:
+                res = work()
+            except Exception as e:  # noqa: BLE001 - a broken file only shows its message
+                res = e
+            self.app.call_soon(lambda: n == self.req and done(res))
+        threading.Thread(target=run, daemon=True).start()
+
+    def show_sources(self):
+        """The files that will be compiled."""
+        if not hasattr(self, "gal"):
+            return
+        self.refmod = ""
+        self.hd.configure(state="disabled")
+        files = self.items.get()
+        self.pinfo.configure(text=self.t("rm_src_info", n=len(files)) if files else "")
+        if not files:
+            self.req += 1
+            return self.gal.show([], self.t("rm_empty"))
+        s = self.app.settings
+
+        def work():
+            out, ff = [], core._ff_tool("ffmpeg", s)
+            for i, p in enumerate(files, 1):
+                view = Path(p).parent.parent == core.DATA / "sheets"
+                it = {"caption": f"{i}. " + (self.t("sv_" + Path(p).stem) if view else Path(p).name), "path": p, "frames": []}
+                if Path(p).suffix.lower() in core.EXT["audio"]:
+                    it["text"] = "♪ " + self.t("rm_audio")
+                else:
+                    try:
+                        it["frames"] = rv.media_frames(p, ff, seconds=core.probe_duration(p, s))
+                    except Exception as e:  # noqa: BLE001
+                        it["text"] = str(e)
+                out.append(it)
+            return out
+        self._load(work, lambda r: self.gal.show(r if isinstance(r, list) else [], str(r)))
+
+    def _hd_file(self, path: str, i: int, kind: str) -> Path:
+        st = Path(path).stat()
+        ext = ".png" if kind == "image" else ".mp4"
+        return core.DATA / "refmod_preview" / f"{Path(path).stem}_{int(st.st_mtime)}_{st.st_size}_{i}{ext}"
+
+    def show_refmod(self, path: str):
+        """The content of a compiled RefMod: full pictures when they were decoded before, else the quick projection."""
+        self.refmod = path
+        self.gal.show([], self.t("rm_loading"))
+        s = self.app.settings
+
+        def work():
+            out, mem = [], rv.members(path)
+            for i, m in enumerate(mem):
+                size = f"{m['w'] * 16}x{m['h'] * 16}" if m["w"] else ""
+                it = {"caption": f"{i + 1}. {m['name']}  {size}", "frames": []}
+                if m["kind"] == "audio":
+                    it["text"] = "♪ " + self.t("rm_audio")
+                else:
+                    hd = self._hd_file(path, i, m["kind"])
+                    if hd.is_file():
+                        it["path"] = str(hd)
+                        it["frames"] = rv.media_frames(str(hd), core._ff_tool("ffmpeg", s), box=1024 if len(mem) == 1 else 640,
+                                                       seconds=core.probe_duration(str(hd), s))
+                    it["frames"] = it["frames"] or rv.quick_frames(path, m["tensor"])
+                out.append(it)
+            return mem, out
+
+        def done(r):
+            if isinstance(r, Exception):
+                self.pinfo.configure(text="")
+                self.hd.configure(state="disabled")
+                return self.gal.show([], self.t("rm_bad") + f"\n{r}")
+            mem, items = r
+            n = {k: sum(m["kind"] == k for m in mem) for k in ("image", "video", "audio")}
+            rows = sum(m["t"] * m["h"] * m["w"] // 4 for m in mem)
+            info = self.t("rm_info", name=Path(path).stem, img=n["image"], vid=n["video"], aud=n["audio"], tok=rows)
+            desc = next((m["description"] for m in mem if m["description"]), "")
+            pics = [x for x, m in zip(items, mem) if m["kind"] != "audio"]
+            left = any(not x.get("path") for x in pics)
+            self.pinfo.configure(text=info + (f"\n{desc}" if desc else "") + ("\n" + self.t("rm_quick") if left else ""))
+            self.hd.configure(state="normal" if left else "disabled")
+            self.gal.show(items)
+        self._load(work, done)
+
+    def decode_hd(self):
+        """`tela decode` every picture / clip of the RefMod back to full resolution (kept in data/refmod_preview)."""
+        path, s = self.refmod, self.app.settings
+        if not path:
+            return
+        if self.app.queue.current:
+            self.msg.configure(text=self.t("rm_busy"), foreground="#c00")
+            return
+        try:
+            core.need_tela(s, (0, 6, 0))
+        except core.JobError as e:
+            self.msg.configure(text=core.error_text(self.t, e), foreground="#c00")
+            return
+        self.hd.configure(state="disabled")
+        self.btn.configure(state="disabled")
+        self.msg.configure(text=self.t("rm_decoding"), foreground="#06c")
+        self.log.delete("1.0", "end")
+
+        def line(x):
+            self.app.call_soon(lambda: (self.log.insert("end", x + "\n"), self.log.see("end")))
+
+        def work():
+            ok = True
+            try:
+                self.app.queue.serve.stop()                    # a resident tela serve would hold the VRAM
+                for i, m in enumerate(rv.members(path)):
+                    if m["kind"] == "audio":
+                        continue
+                    out = self._hd_file(path, i, m["kind"])
+                    if out.is_file():
+                        continue
+                    out.parent.mkdir(parents=True, exist_ok=True)
+                    lat, tmp = out.parent / "tmp_latent.safetensors", out.parent / f"tmp_out{out.suffix}"
+                    tmp.unlink(missing_ok=True)
+                    rv.write_latent(path, m["tensor"], str(lat))
+                    cmd = core.decode_command([core.ascii_path(str(lat), s)], core.ascii_path(str(out.parent), s) + "/" + tmp.name, s)
+                    line(" ".join(cmd) + "\n")
+                    exe = Path(cmd[0])
+                    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                         creationflags=core.TELA_FLAGS, env=dict(core.tela_env(), TELA_OVERWRITE="1"),
+                                         cwd=str(exe.parent) if exe.is_file() else None)
+                    core._read_lines(p.stdout, line)
+                    rc = p.wait()
+                    lat.unlink(missing_ok=True)
+                    if rc or not tmp.is_file():
+                        ok = False
+                        break
+                    tmp.replace(out)
+            except Exception as e:  # noqa: BLE001
+                ok = False
+                line(str(e))
+
+            def fin():
+                self.btn.configure(state="normal")
+                self.msg.configure(text=self.t("rm_hd_ok" if ok else "rm_hd_fail"), foreground="#080" if ok else "#c00")
+                if self.refmod == path:
+                    self.show_refmod(path)
+            self.app.call_soon(fin)
+        threading.Thread(target=work, daemon=True).start()
 
     def build(self):
         items = self.items.get()
@@ -65,17 +299,9 @@ class RefModTab(ttk.Frame):
             self.msg.configure(text=self.t("rm_need"), foreground="#c00")
             return
         s = self.app.settings
-        cmd = [core.tela_exe(s), "refmod", "--models", core.ascii_path(str(core.models_dir(s)), s)]
-        if s.get("text_encoder"):
-            cmd += ["--text-encoder", s["text_encoder"]]
-        for it in items:
-            p = core.ascii_path(it, s)
-            ext = Path(it).suffix.lower()
-            cmd += ["--ref", p if ext in core.EXT["video"] + core.EXT["audio"] else p + ":1mp"]
-        cmd += ["--concept", self.concept.get()]
-        if self.desc.get().strip():
-            cmd += ["--description", self.desc.get().strip()]
-        cmd += ["--dtype", self.dtype.get(), "--name", name, "-o", name]
+        plain = core.EXT["video"] + core.EXT["audio"]
+        cmd = refmod_command(s, [(it, "" if Path(it).suffix.lower() in plain else ":1mp") for it in items],
+                             self.concept.get(), self.desc.get().strip(), self.dtype.get(), name)
         self.btn.configure(state="disabled")
         self.msg.configure(text=self.t("rm_running"), foreground="#06c")
         self.log.delete("1.0", "end")
@@ -95,9 +321,17 @@ class RefModTab(ttk.Frame):
             ok = rc == 0
             self.app.call_soon(lambda: (self.btn.configure(state="normal"),
                                         self.msg.configure(text=self.t("rm_ok" if ok else "rm_fail"),
-                                                           foreground="#080" if ok else "#c00")))
+                                                           foreground="#080" if ok else "#c00"),
+                                        ok and self._built(name)))
 
         threading.Thread(target=work, daemon=True).start()
+
+    def _built(self, name: str):
+        """Show the new RefMod right after compiling."""
+        f = self.rdir() / f"{name}.safetensors"
+        if f.is_file():
+            self.pick.set(f.name)
+            self.show_refmod(str(f))
 
 
 def build(parent, app):
