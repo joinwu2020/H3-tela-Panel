@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261228"
+PANEL_VERSION = "20261229"
 import hashlib
 import json
 import os
@@ -100,6 +100,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "serve_idle_min": 0,       # stop serve after N idle minutes to free VRAM (0 = never)
     "input_dir": "",           # default folder for file pickers (files are used in place, never copied)
     "metadata": "embed",
+    "prompt_txt": "on",        # <output>.txt: model, LoRA strengths, seed and prompt, for sharing
     "t8_engine": "auto",       # prompt enhance: auto = official H3 guide for windowed clips, T8 node otherwise       # tela 0.5.21 --metadata embed|sidecar|none
     "preview": "on",           # tela render --preview <auto|on|vae|linear|off>[:fps=N] → separate live preview window
     "preview_fps": "",         # tela 0.5.22 TAEH3 preview frame rate ("" = tela default, 6 / 12 / full)
@@ -2817,9 +2818,11 @@ class Queue:
                         except JobError as e:
                             self.on_event("log", {"id": job["id"], "line": f"— pass 2 (--upscaler) not queued: {e} —"})
                     try:
-                        write_meta(job, self.s, self.serve)
+                        meta = write_meta(job, self.s, self.serve)
+                        if str(self.s.get("prompt_txt") or "on") == "on":
+                            write_prompt_txt(out, load_json(meta, {}))
                     except Exception as e:  # noqa: BLE001 - a meta file must never fail the render
-                        self.on_event("log", {"id": job["id"], "line": f"meta.json not written: {e}"})
+                        self.on_event("log", {"id": job["id"], "line": f"meta.json / txt not written: {e}"})
                 else:
                     job["status"] = "error"
                     job["error"] = job.get("error") or "no output file"
@@ -2931,6 +2934,41 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
     }
     dst = out.with_name(out.stem + ".meta.json")
     save_json(dst, meta)
+    return dst
+
+
+def write_prompt_txt(out: Path, meta: dict) -> Path | None:
+    """<output>.txt to share: model, LoRA strengths, seed, then the full prompt. File names only, no local paths."""
+    def name(p: Any) -> str:
+        p = str(p or "")
+        if "~" in p:                                           # 8.3 short name (Chinese path) -> the real file name
+            try:
+                p = str(Path(p).resolve())
+            except OSError:
+                pass
+        return Path(p).name
+
+    dst = out.with_suffix(".txt")
+    if meta.get("mode") in ("upscale", "decode"):              # the prompt belongs to the source clip: carry its list over
+        src = Path(str(meta.get("input") or "")).with_suffix(".txt")
+        if not meta.get("input") or not src.is_file():
+            return None
+        text = src.read_text(encoding="utf-8-sig")
+        if meta.get("upscaler"):
+            text = f"Upscaler: {name(meta['upscaler'])}\n" + text
+    else:
+        if not str(meta.get("prompt") or "").strip():
+            return None
+        L = [f"Model: {name(meta.get('checkpoint'))}"]
+        L += [f"LoRA: {name(x['file'])}  strength {float(x['strength']):g}" for x in meta.get("loras") or []] or ["LoRA: -"]
+        L.append(f"Seed: {meta.get('seed')}")
+        L.append(f"Size: {meta.get('size')}" + (f"  {meta['frames']} frames / {meta['seconds']:g} s"
+                                                 if (meta.get("frames") or 1) > 1 else ""))
+        L += ["", "Prompt:", str(meta["prompt"]).strip()]
+        if str(meta.get("prompt_neg") or "").strip():
+            L += ["", "Negative prompt:", str(meta["prompt_neg"]).strip()]
+        text = "\n".join(L) + "\n"
+    dst.write_text(text, encoding="utf-8-sig")                 # BOM: every Windows editor shows Chinese correctly
     return dst
 
 

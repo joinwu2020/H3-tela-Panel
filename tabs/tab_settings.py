@@ -16,7 +16,7 @@ SECTIONS = [
         ("spark", "combo", ["on", "off"]), ("crf", "int"), ("extra_args", "text"),
         ("engine", "combo", ["serve", "render"]), ("preview", "combo", ["on", "auto", "vae", "linear", "off"]), ("preview_fps", "combo", ["", "6", "12", "24", "full"]),
         ("vae_dec", "combo", ["int8", "fp16", "int8:bf16", "int4"]), ("text_quant", "combo", ["auto", "int8", "w4a8", "w4a16", "nvfp4a8", "bf16"]),
-        ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on", "speed"]), ("video_codec", "combo", ["libx264", "h264_nvenc", "auto"]), ("video_preset", "combo", ["", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "veryfast", "medium", "slow"]), ("cuda_graph", "combo", ["off", "auto", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("serve_idle_min", "int"), ("tela_port", "port"),
+        ("refiner_residency", "combo", ["auto", "host"]), ("spark_reblock", "combo", ["auto", "on", "off"]), ("spectral", "combo", ["off", "on", "speed"]), ("video_codec", "combo", ["libx264", "h264_nvenc", "auto"]), ("video_preset", "combo", ["", "p1", "p2", "p3", "p4", "p5", "p6", "p7", "veryfast", "medium", "slow"]), ("cuda_graph", "combo", ["off", "auto", "on"]), ("metadata", "combo", ["embed", "sidecar", "none"]), ("prompt_txt", "check"), ("serve_idle_min", "int"), ("tela_port", "port"),
     ]),
     ("sec_t8_api", [
         ("t8_api_base", "text"), ("t8_api_model", "text"), ("t8_api_key", "password"), ("t8_api_extra", "text"),
@@ -78,6 +78,9 @@ class SettingsTab(ttk.Frame):
         self.vars[key] = var
         if typ == "combo":
             ttk.Combobox(box, textvariable=var, values=f[2], width=12).grid(row=r, column=1, sticky="w")
+        elif typ == "check":
+            ttk.Checkbutton(box, variable=var, onvalue="on", offvalue="off", text=self.t("s_" + key + "_on")).grid(
+                row=r, column=1, sticky="w")
         elif typ in ("int", "port"):
             lo, hi = (1024, 65535) if typ == "port" else (0, 999)
             ttk.Spinbox(box, textvariable=var, from_=lo, to=hi, width=8).grid(row=r, column=1, sticky="w")

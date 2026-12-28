@@ -285,7 +285,7 @@ def read_info(path, ffprobe):
 
 
 def sidecars(p):
-    return [x for x in (p.with_name(p.stem + ".meta.json"), p.with_suffix(".json")) if x.is_file()]
+    return [x for x in (p.with_name(p.stem + ".meta.json"), p.with_suffix(".json"), p.with_suffix(".txt")) if x.is_file()]
 
 
 def to_trash(paths):
