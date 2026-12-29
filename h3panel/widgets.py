@@ -705,6 +705,8 @@ class ModeForm(ttk.Frame):
         cf = ttk.Frame(self)
         cf.grid(row=r, column=1, columnspan=2, sticky="w", pady=3)
         self.ckpt_box = FilterCombo(cf, textvariable=self.ckpt, width=72)
+        if self.mode == "img":
+            self.ckpt.trace_add("write", self._model_steps)
         self.ckpt_box.pack(side="left")
         ttk.Button(cf, text="↻", width=3, command=lambda: self.refresh_models(True)).pack(side="left", padx=(4, 0))
         r += 1
@@ -758,55 +760,17 @@ class ModeForm(ttk.Frame):
         self.rowconfigure(r, weight=1)
         r += 1
         if self.mode in ("img", "ideo"):                 # multi-view character sheet templates
-            from . import sheets
-            sh = ttk.Frame(self)
-            sh.grid(row=r, column=1, columnspan=2, sticky="ew", pady=(0, 4))
-            ttk.Label(sh, text=self.t("sheet_tpl")).pack(side="left")
-            self._sheet_ids = list(sheets.LAYOUTS)
-            self.sheet_box = ttk.Combobox(sh, state="readonly", width=34, values=[self.t("sheet_" + k) for k in self._sheet_ids])
-            self.sheet_box.current(0)
-            self.sheet_box.pack(side="left", padx=6)
-            ttk.Button(sh, text=self.t("sheet_apply"), command=self.apply_sheet).pack(side="left")
-            ttk.Button(sh, text=self.t("pp_btn"), command=self.load_picture_prompt).pack(side="left", padx=(6, 0))
-            self.sheet_msg = ttk.Label(sh, text=self.t("sheet_hint"), foreground="#888", wraplength=560, justify="left")
-            self.sheet_msg.pack(side="left", padx=8)
-            r += 1
-            if self.mode == "img":                       # description -> H3 sheet -> single views -> RefMod
-                oc = ttk.Frame(self)
-                oc.grid(row=r, column=1, columnspan=2, sticky="ew", pady=(0, 4))
-                ttk.Label(oc, text=self.t("oc_name")).pack(side="left")
-                self.oc_name = ttk.Entry(oc, width=20)
-                self.oc_name.pack(side="left", padx=6)
-                ttk.Label(oc, text=self.t("oc_mp")).pack(side="left")
-                self.oc_mp = ttk.Combobox(oc, state="readonly", width=4, values=core.MP_TIERS)
-                self.oc_mp.set("8")
-                self.oc_mp.pack(side="left", padx=6)
-                ttk.Button(oc, text=self.t("oc_go"), command=self.one_click_refmod).pack(side="left")
-                self.oc_msg = ttk.Label(oc, text=self.t("oc_hint"), foreground="#888", wraplength=520, justify="left")
-                self.oc_msg.pack(side="left", padx=8)
-                self.app.on_event(self._oc_event)
-                r += 1
-            pv = ttk.Frame(self)                         # single views of the latest sheet
-            pv.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=(0, 4))
-            pb = ttk.Frame(pv)
-            pb.pack(fill="x")
-            self.sheet_btn = ttk.Button(pb, text=self.t("sheet_show"), command=self.toggle_sheet)
-            self.sheet_btn.pack(side="left")
-            self.sheet_info = ttk.Label(pb, text="", foreground="#06c")
-            self.sheet_info.pack(side="left", padx=8)
-            self.sheet_dir = ttk.Button(pb, text=self.t("sheet_folder"),
-                                        command=lambda: open_path(str(sheets.folder(self._sheet_rec))))
-            self.sheet_gal = sheets.Gallery(pv, lambda it: open_path(it["path"]))
-            self.sheet_gal.cv.configure(height=380)
-            self._sheet_rec = None
-            self.app.on_event(lambda kind, job: kind == "finished" and job.get("mode") == self.mode
-                              and sheets.usable(job) and self.show_sheet(job))
+            from .sheet_panel import SheetPanel
+            self.sheet = SheetPanel(self)
+            self.sheet.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=(0, 4))
             r += 1
         ef = ttk.Frame(self)
         ef.grid(row=r, column=1, columnspan=2, sticky="ew")
         self.enh_btn = ttk.Button(ef, text=self.t("enhance"), command=self.enhance)
         self.enh_btn.pack(side="left")
         ttk.Button(ef, text=self.t("enhance_undo"), command=self.undo_enhance).pack(side="left", padx=6)
+        if self.mode not in ("img", "ideo"):             # there it sits in the sheet row, right below the prompt box
+            ttk.Button(ef, text=self.t("prompt_clear"), command=self.clear_prompt).pack(side="left", padx=(0, 6))
         self.enh_msg = ttk.Label(ef, text=self.t("enhance_hint"), foreground="#888", wraplength=760, justify="left")
         self.enh_msg.pack(side="left", padx=6)
         self._brief = None
@@ -1040,7 +1004,29 @@ class ModeForm(ttk.Frame):
         self.set_values(state)
         self.refresh_saved()
 
+    def _model_steps(self, *_a) -> None:
+        """Image tab: every main model keeps its own number of steps (6, 8, …); first time taken from "8step" in its name."""
+        import re
+        name = self.ckpt.get()
+        if name not in [Path(p).name for p in getattr(self, "_ck_paths", [])]:
+            return                                             # still typing in the filter box
+        m = re.search(r"(?<!\d)(\d{1,2})[-_ ]?steps?", name, re.I)
+        n = (self.app.settings.get("model_steps") or {}).get(name) or (int(m[1]) if m else 6)
+        if str(self.widgets["img_steps"].get()) != str(n):
+            self.widgets["img_steps"].set(n)
+            if self._adv_folded():
+                self._toggle_adv(init=True)                    # the summary line shows the new number
+
+    def _adv_folded(self) -> bool:
+        return self.adv_btn.cget("text").startswith("▸")
+
     def save_state(self) -> None:
+        if self.mode == "img" and self.ckpt_path():
+            steps = dict(self.app.settings.get("model_steps") or {})
+            name, n = Path(self.ckpt_path()).name, int(self._num(self.widgets["img_steps"].get(), 6))
+            if steps.get(name) != n:
+                self.app.settings["model_steps"] = {**steps, name: n}
+                self.app.settings.save()
         core.save_json(core.DATA / f"form_{self.mode}.json", self.values())
 
     def reset(self) -> None:
@@ -1061,107 +1047,6 @@ class ModeForm(ttk.Frame):
         else:
             msg = core.error_text(self.t, e)
         messagebox.showerror(self.t("app_title"), msg, parent=self)
-
-    def apply_sheet(self) -> None:
-        """Wrap the character description in the prompt box with the chosen multi-view layout; 16:9 at a large size."""
-        from . import sheets
-        def say(key, bad=False):
-            self.sheet_msg.configure(text=self.t(key), foreground="#c00" if bad else "#080")
-        kind, pics = self._sheet_ids[self.sheet_box.current()], self.widgets["pics"].get()
-        desc = sheets.strip(self.prompt.get("1.0", "end"))
-        bad = self._sheet_problem(kind, pics, desc)
-        if bad:
-            return say(bad, True)
-        self.prompt.delete("1.0", "end")
-        self.prompt.insert("1.0", sheets.build(kind, desc, len(pics)))
-        self.widgets["ratio"].set("16:9")
-        self.widgets["mp" if self.mode == "img" else "ideo_mp"].set("8" if self.mode == "img" else "4")
-        if self.mode == "ideo":
-            self.widgets["task"].set("t2i")
-        self._toggle_adv(init=True)                    # refresh the summary of the folded options
-        say("sheet_ready")
-
-    def _sheet_problem(self, kind: str, pics: list, desc: str) -> str:
-        """Locale key of what is missing: people are designed from words, animals / objects / places may use pictures."""
-        from . import sheets
-        if pics and (kind not in sheets.SUBJECT or self.mode != "img"):
-            return "sheet_no_pics"
-        return "" if desc or pics else "sheet_need_desc"
-
-    def load_picture_prompt(self, path: str = "") -> None:
-        """Fill the prompt box with the prompt stored in a ComfyUI / A1111 / tela picture (text only)."""
-        from . import png_prompt
-        path = path or filedialog.askopenfilename(filetypes=[("PNG / JPG / WebP", "*.png *.jpg *.jpeg *.webp"), ("*", "*.*")],
-                                                  initialdir=INITIAL_DIR.get("path") or None)
-        if not path:
-            return
-        text = png_prompt.read(path)
-        if text:
-            self.prompt.delete("1.0", "end")
-            self.prompt.insert("1.0", text)
-        self.sheet_msg.configure(text=self.t("pp_ok" if text else "pp_none", name=Path(path).name),
-                                 foreground="#080" if text else "#c00")
-
-    def one_click_refmod(self) -> None:
-        """Queue one sheet with the model, LoRA and steps of this form; the worker cuts and bakes it when it is done."""
-        from . import sheets
-        v, desc = self.values(), sheets.strip(self.prompt.get("1.0", "end"))
-        kind = self._sheet_ids[self.sheet_box.current()]
-        bad = self._sheet_problem(kind, v["pics"], desc)
-        if bad:
-            return self.oc_msg.configure(text=self.t(bad), foreground="#c00")
-        v.update(prompt=sheets.build(kind, desc, len(v["pics"])), ratio="16:9", mp=self.oc_mp.get(),
-                 count=1, upscaler="off", auto_refmod=self.oc_name.get().strip())
-        self.save_state()
-        try:
-            self.app.queue.submit(self.mode, v)
-        except core.JobError as e:
-            return self._err(e)
-        self.oc_msg.configure(text=self.t("oc_queued", name=v["auto_refmod"] or "-"), foreground="#06c")
-
-    def _oc_event(self, kind: str, job: dict) -> None:
-        if kind != "finished" or (job.get("values") or {}).get("auto_refmod") is None:
-            return
-        if job.get("refmod"):
-            self.oc_msg.configure(text=self.t("oc_done", name=Path(job["refmod"]).name), foreground="#080")
-        else:
-            err = job.get("refmod_error") or job.get("error") or job.get("status") or ""
-            self.oc_msg.configure(text=self.t("oc_fail", err=str(err).strip()[:200]), foreground="#c00")
-
-    def toggle_sheet(self) -> None:
-        """Preview on / off; opening it shows the latest template picture of this tab."""
-        from . import sheets
-        if self.sheet_gal.winfo_manager():
-            self.sheet_gal.pack_forget()
-            self.sheet_dir.pack_forget()
-            self.sheet_info.configure(text="")
-            self.sheet_btn.configure(text=self.t("sheet_show"))
-            refit(self)
-            return
-        rec = next((r for r in self.app.queue.history if r.get("mode") == self.mode and sheets.usable(r)), None)
-        if rec:
-            self.show_sheet(rec)
-        else:
-            self.sheet_info.configure(text=self.t("sheet_none"))
-
-    def show_sheet(self, rec: dict) -> None:
-        import threading
-        from . import sheets
-        self._sheet_rec = rec
-        self.sheet_btn.configure(text=self.t("sheet_hide"))
-        self.sheet_info.configure(text=Path(rec["out"]).name)
-        self.sheet_dir.pack(side="right")
-        self.sheet_gal.pack(fill="both", expand=True, pady=(4, 0))
-        self.sheet_gal.show([], self.t("sheet_loading"))
-        refit(self)
-
-        def work():
-            try:
-                items, note = sheets.tiles(rec, self.t), ""
-            except Exception as e:  # noqa: BLE001 - a preview must never disturb the form
-                items, note = [], str(e)
-            self.app.call_soon(lambda: self._sheet_rec is rec and self.sheet_gal.show(items, note))
-        threading.Thread(target=work, daemon=True).start()
 
     def enhance(self) -> None:
         """Send the short prompt (+ reference images) to the T8 node; put the result back into the prompt box."""
@@ -1199,6 +1084,16 @@ class ModeForm(ttk.Frame):
         self.prompt.insert("1.0", text)
         self.prompt.edit_separator()
         self.enh_msg.configure(text=self.t("enhance_done", n=len(text)), foreground="#080")
+
+    def clear_prompt(self) -> None:
+        """Empty the prompt box; 還原原文 brings the text back."""
+        text = self.prompt.get("1.0", "end-1c")
+        if text.strip():
+            self._brief = text
+            self.prompt.edit_separator()
+            self.prompt.delete("1.0", "end")
+            self.prompt.edit_separator()
+            self.enh_msg.configure(text=self.t("prompt_cleared"), foreground="#080")
 
     def undo_enhance(self) -> None:
         if self._brief is not None:

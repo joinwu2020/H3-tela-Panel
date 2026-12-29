@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Runs `tela refmod`: shared by the RefMod tab (single, whole folder) and the one-click character in the image tab."""
+"""Runs `tela refmod`: shared by the RefMod tab (single, whole folder) and the multi-view sheets of the image tab."""
 from __future__ import annotations
 
 import hashlib
@@ -7,7 +7,6 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Callable
 
 from PIL import Image
 
@@ -57,21 +56,24 @@ def compile_to(s, dst: Path, items, concept: str, dtype: str) -> None:
         tmp.unlink(missing_ok=True)
 
 
-def from_sheet(s, job: dict, name: str, log: Callable[[str], None]) -> Path:
-    """Cut a finished multi-view sheet and bake all its views into one RefMod; never overwrites an existing one."""
+def from_sheet(s, rec: dict, name: str = "") -> Path:
+    """Bake the accepted views of a sheet into one RefMod; never overwrites an existing one."""
     from . import sheets
-    kind = sheets.usable(job)
+    kind = sheets.usable(rec)
     if not kind:
         raise OSError("not a multi-view sheet of this panel")
+    sheets.views(rec)
     # real pictures of the animal / object / place go first: they are the truth, the drawn views only fill the gaps
-    items = [(p, ":1mp") for p in job["values"].get("pics") or []]
-    for f in sheets.cut(job["out"], kind, sheets.folder(job)):
+    items = [(p, ":1mp") for p in rec["values"].get("pics") or [] if Path(p).is_file()]
+    for f in sheets.chosen(rec):
         with Image.open(f) as im:
-            items.append((f, f":{min(1.0, im.width * im.height / 1e6):.2f}mp"))      # no upsizing of small panels
-    stem = file_name(name) or Path(job["out"]).stem
+            items.append((str(f), f":{min(1.0, im.width * im.height / 1e6):.2f}mp"))      # no upsizing of small panels
+    if not items:
+        raise OSError("no view selected")
+    stem = file_name(name or sheets.title(rec)) or Path(rec["out"]).stem
     dst, n = folder(s) / f"{stem}.safetensors", 2
     while dst.exists():
         dst, n = folder(s) / f"{stem}_{n}.safetensors", n + 1
-    log(f"— RefMod: {len(items)} views → {dst.name} —")
-    compile_to(s, dst, items, "" if kind == "scene6" else "object" if kind in sheets.SUBJECT else "character", "bf16")
+    compile_to(s, dst, items, "" if sheets.cat(kind) == "scene" else "object" if sheets.cat(kind) in sheets.SUBJECT else "character", "bf16")
+    sheets.set_state(rec, built=str(dst))
     return dst

@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261229"
+PANEL_VERSION = "20261229.1"
 import hashlib
 import json
 import os
@@ -23,6 +23,7 @@ from typing import Any, Callable
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "data"
+TEMP = ROOT / "Temp"                 # sheets, single views, decoded previews: never mixed with finished work
 LOCALES = ROOT / "locales"
 PLUGINS = ROOT / "plugins"
 SETTINGS_FILE = DATA / "settings.json"
@@ -845,6 +846,36 @@ def output_dir(s: Settings) -> Path:
     return d
 
 
+def is_preview(values: dict) -> bool:
+    """Made with 生成分鏡 or drawn again as a single view: goes to Temp. Everything sent with 加入佇列 is a finished picture."""
+    return values.get("sheet_name") is not None or bool(values.get("view_of"))
+
+
+def _temp_files() -> list[Path]:
+    """Previews only: the file, or its folder inside Temp, is called temp_…; anything else in Temp is not ours to delete."""
+    return [p for p in TEMP.rglob("*") if p.is_file() and any(x.startswith("temp_") for x in p.relative_to(TEMP).parts)]
+
+
+def temp_size() -> int:
+    return sum(p.stat().st_size for p in _temp_files())
+
+
+def clear_temp() -> int:
+    """Delete the temp_ files. Returns how many could not be deleted (still open)."""
+    for p in _temp_files():
+        try:
+            p.unlink()
+        except OSError:
+            pass
+    for d in sorted((x for x in TEMP.rglob("temp_*") if x.is_dir()), key=lambda x: -len(x.parts)):
+        for sub in [*(x for x in d.rglob("*") if x.is_dir()), d]:
+            try:
+                sub.rmdir()
+            except OSError:
+                pass
+    return len(_temp_files())
+
+
 # Other model families that live in the same ComfyUI folders (from Tela Studio's model_registry)
 NON_H3 = ("flux", "klein", "wan2", "wan_", "ltx", "hunyuan", "qwen_image", "qwen-image", "qwen2", "z_image", "z-image",
           "sdxl", "sd3", "sd15", "cosmos", "mochi", "cogvideo", "ace_step", "music", "controlnet", "pony",
@@ -1105,7 +1136,9 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         req["sampler"] = preset["sampler"]
     if "cfg" in preset:
         req["cfg"] = float(preset["cfg"])
-    if preset.get("steps"):
+    if mode == "img" and int(v.get("img_steps") or 6) != 6:        # a number typed in the steps field always counts
+        req["steps"] = max(1, int(v["img_steps"]))
+    elif preset.get("steps"):
         req["steps"] = int(preset["steps"])
     elif preset["id"] == "custom" and mode == "img":
         req["steps"] = max(1, int(v.get("img_steps") or 6))
@@ -2169,9 +2202,10 @@ class Queue:
             # tela treats seed 0 as "random", so 0 is random here too and a drawn seed is never 0
             seed = (int.from_bytes(os.urandom(4), "little") & 0x7FFFFFFF or 1) if base_seed <= 0 else base_seed + i
             ext = ".png" if MODES[mode].get("image") else (".wav" if mode == "dub" and values.get("dub_wav") else ".mp4")
-            day = output_dir(self.s) / time.strftime("%Y%m%d")
+            preview = is_preview(values)
+            day = TEMP / "sheets" if preview else output_dir(self.s) / time.strftime("%Y%m%d")
             day.mkdir(parents=True, exist_ok=True)
-            out = self._free_name(day / f"{mode}_{time.strftime('%H%M%S')}_{seed}{ext}")
+            out = self._free_name(day / f"{'temp' if preview else mode}_{time.strftime('%H%M%S')}_{seed}{ext}")
             render_to = out
             if os.name == "nt" and not str(out).isascii():       # tela cannot write non-ASCII paths
                 tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
@@ -2817,14 +2851,6 @@ class Queue:
                                                   + job["plan"]["chain_upscale"] + " queued —"})
                         except JobError as e:
                             self.on_event("log", {"id": job["id"], "line": f"— pass 2 (--upscaler) not queued: {e} —"})
-                    if job["values"].get("auto_refmod") is not None:      # one-click character: sheet -> views -> RefMod
-                        from . import refmod_build
-                        try:
-                            job["refmod"] = str(refmod_build.from_sheet(self.s, job, job["values"]["auto_refmod"],
-                                                lambda ln: self.on_event("log", {"id": job["id"], "line": ln})))
-                        except Exception as e:  # noqa: BLE001 - the picture itself is fine
-                            job["refmod_error"] = str(e)
-                            self.on_event("log", {"id": job["id"], "line": f"— RefMod not built: {e} —"})
                     try:
                         meta = write_meta(job, self.s, self.serve)
                         if str(self.s.get("prompt_txt") or "on") == "on":

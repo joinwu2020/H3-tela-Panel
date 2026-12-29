@@ -132,7 +132,8 @@ class Gallery(ttk.Frame):
     Clips play in a loop. Double click opens the file behind a tile."""
     MIN, GAP, CAP = 130, 8, 20
 
-    def __init__(self, master, on_open: Callable[[dict], None], bg: str = "#181b20") -> None:
+    def __init__(self, master, on_open: Callable[[dict], None], bg: str = "#181b20",
+                 on_click=None, on_menu=None) -> None:
         super().__init__(master)
         self.on_open, self.items, self.view = on_open, [], []
         self.cv = tk.Canvas(self, bg=bg, highlightthickness=0, width=420, height=260)
@@ -142,6 +143,11 @@ class Gallery(ttk.Frame):
         self.note, self._job, self.tick = "", None, 0
         self.cv.bind("<Configure>", lambda _e: self._later())
         self.cv.bind("<Double-Button-1>", self._open)
+        if on_click:                                           # delayed, so that a double click only opens
+            self.cv.bind("<Button-1>", lambda e: self._click(e, on_click))
+        if on_menu:
+            self.cv.bind("<Button-3>", lambda e: (it := self._at(e)) and on_menu(it, e.x_root, e.y_root))
+        self._clk = None
         for ev, d in (("<MouseWheel>", 0), ("<Button-4>", -2), ("<Button-5>", 2)):
             self.cv.bind(ev, lambda e, d=d: self.sb.winfo_ismapped() and self.cv.yview_scroll(
                 d or (-2 if e.delta > 0 else 2), "units"))
@@ -195,6 +201,10 @@ class Gallery(ttk.Frame):
             else:
                 self.cv.create_text(x + bw // 2, y + best // 2, text=it.get("text") or "—", fill="#8b93a1", width=bw)
             self.cv.create_text(x + bw // 2, y + best + self.CAP // 2, text=it["caption"], fill="#d7dce3", width=0)
+            if it.get("off"):                                  # left out by the user
+                self.cv.create_rectangle(x, y, x + bw, y + best, fill="#181b20", stipple="gray50", outline="")
+                self.cv.create_line(x, y, x + bw, y + best, fill="#e05050", width=4)
+                self.cv.create_line(x + bw, y, x, y + best, fill="#e05050", width=4)
             it["_box"] = (x, y, x + bw, y + best + self.CAP)
         full = self.GAP + -(-n // cols) * (best + self.CAP + self.GAP)
         self.cv.configure(scrollregion=(0, 0, w, max(full, h)))
@@ -212,10 +222,23 @@ class Gallery(ttk.Frame):
                     self.cv.itemconfigure(iid, image=pics[self.tick % len(pics)])
         self.after(140, self._play)
 
-    def _open(self, e) -> None:
+    def _at(self, e) -> dict | None:
         x, y = self.cv.canvasx(e.x), self.cv.canvasy(e.y)
         for it in self.items:
             a, b, c, d = it.get("_box") or (0, 0, 0, 0)
             if a <= x <= c and b <= y <= d:
-                self.on_open(it)
-                return
+                return it
+        return None
+
+    def _click(self, e, fn) -> None:
+        it = self._at(e)
+        if it and not self._clk:
+            self._clk = self.after(260, lambda: (setattr(self, "_clk", None), fn(it)))
+
+    def _open(self, e) -> None:
+        if self._clk:
+            self.after_cancel(self._clk)
+            self._clk = None
+        it = self._at(e)
+        if it:
+            self.on_open(it)

@@ -149,7 +149,7 @@ class RefModTab(ttk.Frame):
 
         def work():
             try:
-                items, err = sheets.tiles(rec, self.t), ""
+                items, err = [i for i in sheets.tiles(rec, self.t) if not i["off"]], ""
             except Exception as e:  # noqa: BLE001
                 items, err = [], str(e)
             self.app.call_soon(lambda: done(items, err))
@@ -196,7 +196,7 @@ class RefModTab(ttk.Frame):
         def work():
             out, ff = [], core._ff_tool("ffmpeg", s)
             for i, p in enumerate(files, 1):
-                view = Path(p).parent.parent == core.DATA / "sheets"
+                view = Path(p).parent.parent in (core.TEMP / "views", core.DATA / "sheets")
                 it = {"caption": f"{i}. " + (self.t("sv_" + Path(p).stem) if view else Path(p).name), "path": p, "frames": []}
                 if Path(p).suffix.lower() in core.EXT["audio"]:
                     it["text"] = "♪ " + self.t("rm_audio")
@@ -212,7 +212,7 @@ class RefModTab(ttk.Frame):
     def _hd_file(self, path: str, i: int, kind: str) -> Path:
         st = Path(path).stat()
         ext = ".png" if kind == "image" else ".mp4"
-        return core.DATA / "refmod_preview" / f"{Path(path).stem}_{int(st.st_mtime)}_{st.st_size}_{i}{ext}"
+        return core.TEMP / "refmod_preview" / f"temp_{Path(path).stem}_{int(st.st_mtime)}_{st.st_size}_{i}{ext}"
 
     def show_refmod(self, path: str):
         """The content of a compiled RefMod: full pictures when they were decoded before, else the quick projection."""
@@ -255,7 +255,7 @@ class RefModTab(ttk.Frame):
         self._load(work, done)
 
     def decode_hd(self):
-        """`tela decode` every picture / clip of the RefMod back to full resolution (kept in data/refmod_preview)."""
+        """`tela decode` every picture / clip of the RefMod back to full resolution (kept in Temp/refmod_preview)."""
         path, s = self.refmod, self.app.settings
         if not path:
             return

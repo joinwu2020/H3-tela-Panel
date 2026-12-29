@@ -2,6 +2,7 @@ python/
 tela/
 data/
 outputs/
+Temp/
 __pycache__/
 *.pyc
 notes.md
