@@ -767,9 +767,25 @@ class ModeForm(ttk.Frame):
             self.sheet_box.current(0)
             self.sheet_box.pack(side="left", padx=6)
             ttk.Button(sh, text=self.t("sheet_apply"), command=self.apply_sheet).pack(side="left")
+            ttk.Button(sh, text=self.t("pp_btn"), command=self.load_picture_prompt).pack(side="left", padx=(6, 0))
             self.sheet_msg = ttk.Label(sh, text=self.t("sheet_hint"), foreground="#888", wraplength=560, justify="left")
             self.sheet_msg.pack(side="left", padx=8)
             r += 1
+            if self.mode == "img":                       # description -> H3 sheet -> single views -> RefMod
+                oc = ttk.Frame(self)
+                oc.grid(row=r, column=1, columnspan=2, sticky="ew", pady=(0, 4))
+                ttk.Label(oc, text=self.t("oc_name")).pack(side="left")
+                self.oc_name = ttk.Entry(oc, width=20)
+                self.oc_name.pack(side="left", padx=6)
+                ttk.Label(oc, text=self.t("oc_mp")).pack(side="left")
+                self.oc_mp = ttk.Combobox(oc, state="readonly", width=4, values=core.MP_TIERS)
+                self.oc_mp.set("8")
+                self.oc_mp.pack(side="left", padx=6)
+                ttk.Button(oc, text=self.t("oc_go"), command=self.one_click_refmod).pack(side="left")
+                self.oc_msg = ttk.Label(oc, text=self.t("oc_hint"), foreground="#888", wraplength=520, justify="left")
+                self.oc_msg.pack(side="left", padx=8)
+                self.app.on_event(self._oc_event)
+                r += 1
             pv = ttk.Frame(self)                         # single views of the latest sheet
             pv.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=(0, 4))
             pb = ttk.Frame(pv)
@@ -1051,19 +1067,66 @@ class ModeForm(ttk.Frame):
         from . import sheets
         def say(key, bad=False):
             self.sheet_msg.configure(text=self.t(key), foreground="#c00" if bad else "#080")
-        if self.widgets["pics"].get():
-            return say("sheet_no_pics", True)
+        kind, pics = self._sheet_ids[self.sheet_box.current()], self.widgets["pics"].get()
         desc = sheets.strip(self.prompt.get("1.0", "end"))
-        if not desc:
-            return say("sheet_need_desc", True)
+        bad = self._sheet_problem(kind, pics, desc)
+        if bad:
+            return say(bad, True)
         self.prompt.delete("1.0", "end")
-        self.prompt.insert("1.0", sheets.build(self._sheet_ids[self.sheet_box.current()], desc))
+        self.prompt.insert("1.0", sheets.build(kind, desc, len(pics)))
         self.widgets["ratio"].set("16:9")
         self.widgets["mp" if self.mode == "img" else "ideo_mp"].set("8" if self.mode == "img" else "4")
         if self.mode == "ideo":
             self.widgets["task"].set("t2i")
         self._toggle_adv(init=True)                    # refresh the summary of the folded options
         say("sheet_ready")
+
+    def _sheet_problem(self, kind: str, pics: list, desc: str) -> str:
+        """Locale key of what is missing: people are designed from words, animals / objects / places may use pictures."""
+        from . import sheets
+        if pics and (kind not in sheets.SUBJECT or self.mode != "img"):
+            return "sheet_no_pics"
+        return "" if desc or pics else "sheet_need_desc"
+
+    def load_picture_prompt(self, path: str = "") -> None:
+        """Fill the prompt box with the prompt stored in a ComfyUI / A1111 / tela picture (text only)."""
+        from . import png_prompt
+        path = path or filedialog.askopenfilename(filetypes=[("PNG / JPG / WebP", "*.png *.jpg *.jpeg *.webp"), ("*", "*.*")],
+                                                  initialdir=INITIAL_DIR.get("path") or None)
+        if not path:
+            return
+        text = png_prompt.read(path)
+        if text:
+            self.prompt.delete("1.0", "end")
+            self.prompt.insert("1.0", text)
+        self.sheet_msg.configure(text=self.t("pp_ok" if text else "pp_none", name=Path(path).name),
+                                 foreground="#080" if text else "#c00")
+
+    def one_click_refmod(self) -> None:
+        """Queue one sheet with the model, LoRA and steps of this form; the worker cuts and bakes it when it is done."""
+        from . import sheets
+        v, desc = self.values(), sheets.strip(self.prompt.get("1.0", "end"))
+        kind = self._sheet_ids[self.sheet_box.current()]
+        bad = self._sheet_problem(kind, v["pics"], desc)
+        if bad:
+            return self.oc_msg.configure(text=self.t(bad), foreground="#c00")
+        v.update(prompt=sheets.build(kind, desc, len(v["pics"])), ratio="16:9", mp=self.oc_mp.get(),
+                 count=1, upscaler="off", auto_refmod=self.oc_name.get().strip())
+        self.save_state()
+        try:
+            self.app.queue.submit(self.mode, v)
+        except core.JobError as e:
+            return self._err(e)
+        self.oc_msg.configure(text=self.t("oc_queued", name=v["auto_refmod"] or "-"), foreground="#06c")
+
+    def _oc_event(self, kind: str, job: dict) -> None:
+        if kind != "finished" or (job.get("values") or {}).get("auto_refmod") is None:
+            return
+        if job.get("refmod"):
+            self.oc_msg.configure(text=self.t("oc_done", name=Path(job["refmod"]).name), foreground="#080")
+        else:
+            err = job.get("refmod_error") or job.get("error") or job.get("status") or ""
+            self.oc_msg.configure(text=self.t("oc_fail", err=str(err).strip()[:200]), foreground="#c00")
 
     def toggle_sheet(self) -> None:
         """Preview on / off; opening it shows the latest template picture of this tab."""

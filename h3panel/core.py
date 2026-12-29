@@ -469,13 +469,13 @@ def plan_segments(total: int, cap: int, overlap: int = UPSCALE_OVERLAP) -> list[
 
 
 def refmod_specs(paths: list[str], strength: float, s: "Settings") -> list[str]:
-    """--refmod name[:strength]; files inside models/refmods go by name, others by (ASCII) path."""
+    """--refmod name[:strength]; files with an ASCII name inside models/refmods go by name, others by (ASCII) path."""
     out = []
     rdir = (models_dir(s) / "refmods").resolve()
     for p in paths or []:
         pp = Path(p)
         try:
-            name = pp.stem if pp.resolve().parent == rdir else ascii_path(str(pp), s).replace("\\", "/")
+            name = pp.stem if pp.stem.isascii() and pp.resolve().parent == rdir else ascii_path(str(pp), s).replace("\\", "/")
         except OSError:
             name = ascii_path(str(pp), s).replace("\\", "/")
         st = max(0.0, min(1.0, float(strength if strength not in ("", None) else 1.0)))
@@ -2817,6 +2817,14 @@ class Queue:
                                                   + job["plan"]["chain_upscale"] + " queued —"})
                         except JobError as e:
                             self.on_event("log", {"id": job["id"], "line": f"— pass 2 (--upscaler) not queued: {e} —"})
+                    if job["values"].get("auto_refmod") is not None:      # one-click character: sheet -> views -> RefMod
+                        from . import refmod_build
+                        try:
+                            job["refmod"] = str(refmod_build.from_sheet(self.s, job, job["values"]["auto_refmod"],
+                                                lambda ln: self.on_event("log", {"id": job["id"], "line": ln})))
+                        except Exception as e:  # noqa: BLE001 - the picture itself is fine
+                            job["refmod_error"] = str(e)
+                            self.on_event("log", {"id": job["id"], "line": f"— RefMod not built: {e} —"})
                     try:
                         meta = write_meta(job, self.s, self.serve)
                         if str(self.s.get("prompt_txt") or "on") == "on":

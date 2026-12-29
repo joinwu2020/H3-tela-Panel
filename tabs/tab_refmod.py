@@ -6,28 +6,27 @@ import subprocess
 import threading
 import tkinter as tk
 from pathlib import Path
-from tkinter import ttk
+from tkinter import filedialog, ttk
 
 from h3panel import core
+from h3panel import refmod_build as rb
 from h3panel import refmod_view as rv
 from h3panel import sheets
-from h3panel.widgets import FileList, model_picker, open_path
+from h3panel.widgets import FileList, enable_drop, model_picker, open_path
 
 ORDER = 47
 TITLE_KEY = "tab_refmod"
 
 
-def refmod_command(s, items, concept, desc, dtype, name):
-    """items: [(path, size suffix)]"""
-    cmd = [core.tela_exe(s), "refmod", "--models", core.ascii_path(str(core.models_dir(s)), s)]
-    if s.get("text_encoder"):
-        cmd += ["--text-encoder", s["text_encoder"]]
-    for p, size in items:
-        cmd += ["--ref", core.ascii_path(p, s) + size]
-    cmd += ["--concept", concept]
-    if desc:
-        cmd += ["--description", desc]
-    return cmd + ["--dtype", dtype, "--name", name, "-o", name]
+def picture_sets(folder: Path, merge: bool) -> list[tuple[str, list[Path]]]:
+    """[(name, pictures)]: one RefMod per picture, named after the file. merge: A_1.png, A_side.png… join A.png."""
+    sets: dict[str, list[Path]] = {}
+    for p in sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in core.EXT["image"]),
+                    key=lambda p: (len(p.stem), p.name.lower())):
+        parts = p.stem.split("_")
+        owner = next((k for n in range(len(parts) - 1, 0, -1) if (k := "_".join(parts[:n])) in sets), "") if merge else ""
+        sets.setdefault(owner or p.stem, []).append(p)
+    return sorted(sets.items())
 
 
 class RefModTab(ttk.Frame):
@@ -74,6 +73,29 @@ class RefModTab(ttk.Frame):
         self.msg = ttk.Label(bar, text="", foreground="#06c")
         self.msg.pack(side="left", padx=8)
         r += 1
+        bx = ttk.LabelFrame(self, text=self.t("rm_batch"), padding=8)      # one RefMod per picture
+        bx.grid(row=r, column=0, columnspan=3, sticky="ew", pady=(4, 6))
+        bx.columnconfigure(1, weight=1)
+        r += 1
+        self.b_dir = tk.StringVar(value=str(app.settings.get("rm_batch_dir") or ""))
+        ttk.Label(bx, text=self.t("rm_batch_dir")).grid(row=0, column=0, sticky="w", padx=(0, 8))
+        e = ttk.Entry(bx, textvariable=self.b_dir)
+        e.grid(row=0, column=1, sticky="ew", pady=2)
+        enable_drop(e, lambda ps: ps and self.b_dir.set(ps[0]))
+        ttk.Button(bx, text="…", width=3, command=lambda: self.b_dir.set(filedialog.askdirectory() or self.b_dir.get())).grid(
+            row=0, column=2, padx=4)
+        bb = ttk.Frame(bx)
+        bb.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(4, 0))
+        self.b_btn = ttk.Button(bb, text=self.t("rm_batch_go"), command=self.batch)
+        self.b_btn.pack(side="left")
+        self.b_stop = ttk.Button(bb, text=self.t("rm_batch_stop"), command=lambda: self.stop_evt.set(), state="disabled")
+        self.b_stop.pack(side="left", padx=6)
+        self.b_extra, self.b_over = tk.BooleanVar(value=False), tk.BooleanVar(value=False)
+        ttk.Checkbutton(bb, text=self.t("rm_batch_extra"), variable=self.b_extra).pack(side="left", padx=6)
+        ttk.Checkbutton(bb, text=self.t("rm_batch_over"), variable=self.b_over).pack(side="left", padx=6)
+        self.b_msg = ttk.Label(bx, text=self.t("rm_batch_hint"), foreground="#666", wraplength=880, justify="left")
+        self.b_msg.grid(row=2, column=0, columnspan=3, sticky="w", pady=(4, 0))
+        self.stop_evt = threading.Event()
         pw = ttk.PanedWindow(self, orient="horizontal")
         pw.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(6, 0))
         self.rowconfigure(r, weight=1, minsize=300)
@@ -300,7 +322,7 @@ class RefModTab(ttk.Frame):
             return
         s = self.app.settings
         plain = core.EXT["video"] + core.EXT["audio"]
-        cmd = refmod_command(s, [(it, "" if Path(it).suffix.lower() in plain else ":1mp") for it in items],
+        cmd = rb.command(s, [(it, "" if Path(it).suffix.lower() in plain else ":1mp") for it in items],
                              self.concept.get(), self.desc.get().strip(), self.dtype.get(), name)
         self.btn.configure(state="disabled")
         self.msg.configure(text=self.t("rm_running"), foreground="#06c")
@@ -324,6 +346,59 @@ class RefModTab(ttk.Frame):
                                                            foreground="#080" if ok else "#c00"),
                                         ok and self._built(name)))
 
+        threading.Thread(target=work, daemon=True).start()
+
+    # ---- a whole folder of pictures
+    def batch(self):
+        text = self.b_dir.get().strip().strip('"')
+        folder = Path(text)
+        sets = picture_sets(folder, self.b_extra.get()) if text and folder.is_dir() else []
+        if not sets:
+            self.b_msg.configure(text=self.t("rm_batch_need"), foreground="#c00")
+            return
+        s = self.app.settings
+        s["rm_batch_dir"] = str(folder)
+        s.save()
+        rdir, dtype, concept, over = self.rdir(), self.dtype.get(), self.concept.get(), self.b_over.get()
+        self.stop_evt.clear()
+        self.btn.configure(state="disabled")
+        self.b_btn.configure(state="disabled")
+        self.b_stop.configure(state="normal")
+        self.log.delete("1.0", "end")
+
+        def line(ln):
+            self.app.call_soon(lambda: (self.log.insert("end", ln + "\n"), self.log.see("end")))
+
+        def work():
+            done, skip, failed, last = 0, 0, [], ""
+            for i, (label, pics) in enumerate(sets, 1):
+                if self.stop_evt.is_set():
+                    break
+                self.app.call_soon(lambda i=i, label=label: self.b_msg.configure(
+                    text=self.t("rm_batch_run", i=i, n=len(sets), name=label), foreground="#06c"))
+                try:
+                    dst = rdir / (rb.file_name(label) + ".safetensors")
+                    if dst.is_file() and not over and dst.stat().st_mtime >= max(p.stat().st_mtime for p in pics):
+                        skip += 1
+                        continue
+                    rb.compile_to(s, dst, [(str(p), ":1mp") for p in pics], concept, dtype)
+                    done, last = done + 1, str(dst)
+                    line(f"[{i}/{len(sets)}] ✓ {label}  ({len(pics)})")
+                except Exception as e:  # noqa: BLE001 - one bad picture must not stop the rest
+                    failed.append(label)
+                    line(f"[{i}/{len(sets)}] ✗ {label}\n    {e}")
+            if failed:
+                line(self.t("rm_batch_failed", n=len(failed)) + "、".join(failed))
+
+            def fin():
+                self.btn.configure(state="normal")
+                self.b_btn.configure(state="normal")
+                self.b_stop.configure(state="disabled")
+                self.b_msg.configure(text=self.t("rm_batch_done", done=done, skip=skip, fail=len(failed)),
+                                     foreground="#c00" if failed else "#080")
+                if last:
+                    self._built(Path(last).stem)
+            self.app.call_soon(fin)
         threading.Thread(target=work, daemon=True).start()
 
     def _built(self, name: str):
