@@ -27,7 +27,8 @@ class SheetPanel(ttk.Frame):
 
         a = self._row()
         ttk.Label(a, text=self.t("sheet_tpl")).pack(side="left")
-        self.box = self._combo(a, [self.t("sheet_" + k) for k in self.ids], 30)
+        self.box = self._combo(a, [self.t("sheet_off"), *(self.t("sheet_" + k) for k in self.ids)], 30)
+        self.box.bind("<<ComboboxSelected>>", lambda _e: self._picked())
         self.count = self._combo(a, [self.t(f"sheet_n{n}") for n in sheets.COUNTS], 14)
         ttk.Button(a, text=self.t("prompt_clear"), command=form.clear_prompt).pack(side="left")
         a = self._row()
@@ -39,6 +40,7 @@ class SheetPanel(ttk.Frame):
         self.style.bind("<<ComboboxSelected>>", lambda _e: self._keep_style())
         ttk.Label(a, text=self.t("sheet_shape")).pack(side="left")
         self.shape = self._combo(a, [self.t("shape_" + k) for k in self.shapes], 16)
+        self.shape.configure(state="normal")                   # own proportions may be typed, e.g. 4:3
         ttk.Label(a, text=self.t("sheet_colours")).pack(side="left")
         self.paint = ttk.Entry(a, width=22)
         self.paint.pack(side="left", padx=6)
@@ -81,6 +83,8 @@ class SheetPanel(ttk.Frame):
         self.gal = sheets.Gallery(self.body, lambda it: self._open(it["path"]), on_click=self._toggle_view, on_menu=self._menu)
         self.gal.cv.configure(height=400)
         self.gal.pack(fill="both", expand=True)
+        self._before = None                                    # ratio, size … as they were before a template
+        self._enable()
         self.app.on_event(self._event)
 
     # ---- small helpers
@@ -137,12 +141,57 @@ class SheetPanel(ttk.Frame):
         return "" if desc or pics else "sheet_need_desc"
 
     # ---- 1. generate
+    def _off(self) -> bool:
+        return self.box.current() <= 0
+
+    def _enable(self) -> None:
+        for w, on in ((self.count, "readonly"), (self.style, "readonly"), (self.shape, "normal"), (self.paint, "normal")):
+            w.configure(state="disabled" if self._off() else on)
+
+    def _picked(self) -> None:
+        """「不使用」takes a template out of the prompt box again and brings the old ratio and size back."""
+        self._enable()
+        if not self._off():
+            return
+        text = self.form.prompt.get("1.0", "end-1c")
+        if sheets.layout_of(text):
+            self.form.prompt.delete("1.0", "end")
+            self.form.prompt.insert("1.0", sheets.strip(text))
+            for k, v in (self._before or {"ratio": "3:4" if self.h3 else "auto"}).items():
+                self.form.widgets[k].set(v)
+            self.form._toggle_adv(init=True)
+        self._before = None
+        self.say("sheet_off_ok", GREEN)
+
+    def follow_prompt(self) -> None:
+        """The menu shows what the prompt box really holds (form restored at start, taken from the history, …)."""
+        kind = sheets.layout_of(self.form.prompt.get("1.0", "end"))
+        self.box.current(self.ids.index(sheets.cat(kind)) + 1 if kind else 0)
+        if kind:
+            self.count.current(sheets.COUNTS.index(int(kind.split("|")[1])))
+        self._enable()
+
+    def _ready(self) -> bool:
+        """A type is chosen and the typed proportions make sense."""
+        if self._off():
+            self.say("sheet_pick", RED)
+            return False
+        try:
+            self._ratio()
+        except core.JobError:
+            self.say("err_ratio", RED, name=self.shape.get())
+            return False
+        return True
+
     def _input(self):
         kind, pics = self._kind(), self.form.widgets["pics"].get()
         return kind, pics, sheets.strip(self.form.prompt.get("1.0", "end"))
 
     def _choice(self):
-        return self.ids[self.box.current()], sheets.COUNTS[self.count.current()], self.shapes[self.shape.current()]
+        labels = list(self.shape["values"])
+        shape = self.shape.get().strip()
+        return (self.ids[self.box.current() - 1], sheets.COUNTS[self.count.current()],
+                self.shapes[labels.index(shape)] if shape in labels else shape or "auto")
 
     def _style(self) -> str:
         return self.styles[self.style.current()]
@@ -170,11 +219,15 @@ class SheetPanel(ttk.Frame):
 
     def apply(self) -> None:
         """Template into the prompt box, for the normal 加入佇列."""
+        if not self._ready():
+            return
         kind, pics, desc = self._input()
         bad = self._problem(kind, pics, desc)
         if bad:
             return self.say(bad, RED)
         w = self.form.widgets
+        if not self._before:
+            self._before = {k: w[k].get() for k in (("ratio", "mp") if self.h3 else ("ratio", "ideo_mp", "task"))}
         self.form.prompt.delete("1.0", "end")
         self.form.prompt.insert("1.0", sheets.build(kind, desc, len(pics), self._style(), self._colours(pics, desc)))
         w["ratio"].set(self._ratio())
@@ -203,6 +256,8 @@ class SheetPanel(ttk.Frame):
             return False
 
     def generate(self) -> None:
+        if not self._ready():
+            return
         kind, pics, desc = self._input()
         bad = self._problem(kind, pics, desc)
         if bad:
@@ -222,6 +277,8 @@ class SheetPanel(ttk.Frame):
 
     def generate_list(self, path: str = "") -> None:
         """TXT / CSV, one subject per line: name,description. All of them use the chosen template."""
+        if not self._ready():
+            return
         path = path or filedialog.askopenfilename(filetypes=[("TXT / CSV", "*.txt *.csv"), ("*", "*.*")])
         if not path:
             return
@@ -295,6 +352,7 @@ class SheetPanel(ttk.Frame):
             return
         m = tk.Menu(self, tearoff=0)
         m.add_command(label=self.t("sv_redo"), command=lambda: self.redo(it["view"]))
+        m.add_command(label=self.t("sv_region"), command=lambda: self.pick_region(it["view"]))
         if sheets.cat(sheets.usable(self.rec)) in sheets.SUBJECT:
             m.add_command(label=self.t("sv_replace"), command=lambda: self.replace(it["view"]))
         if sheets.cat(sheets.usable(self.rec)) in ("mech", "suit", "person"):
@@ -312,6 +370,24 @@ class SheetPanel(ttk.Frame):
         if self._submit({**self.form.values(), "prompt": prompt, "pics": pics, "ratio": ratio, "mp": "4", "count": 1,
                          "seed": -1, "upscaler": "off", "view_of": [rec["out"], view]}):
             self.say("sv_redo_q", name=self.t("sv_" + view))
+
+    def pick_region(self, view: str):
+        """Choose which part this view shows, on any other view of the sheet or on the user's own pictures."""
+        from .region_pick import RegionPicker
+        rec = self.rec
+        src = [(self.t("sv_" + f.stem), str(f)) for f in sheets.views(rec) if f.stem != view]
+        src += [(Path(p).name, p) for p in rec["values"].get("pics") or [] if Path(p).is_file()]
+
+        def done(path, box, redraw):
+            part = sheets.region(rec, path, box)
+            if not redraw:
+                sheets.put(rec, view, part)
+                return self.show(rec)
+            prompt, pics, ratio = sheets.close_up(rec, part, path)
+            if self._submit({**self.form.values(), "prompt": prompt, "pics": pics, "ratio": ratio, "mp": "4", "count": 1,
+                             "seed": -1, "upscaler": "off", "view_of": [rec["out"], view]}):
+                self.say("sv_redo_q", name=self.t("sv_" + view))
+        return RegionPicker(self, self.t, self.t("rp_title", name=self.t("sv_" + view)), src, done)
 
     def replace(self, view: str, path: str = "") -> None:
         path = path or filedialog.askopenfilename(filetypes=[("PNG / JPG / WebP", "*.png *.jpg *.jpeg *.webp")])

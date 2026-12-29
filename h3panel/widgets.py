@@ -655,7 +655,8 @@ class ModeForm(ttk.Frame):
         if typ == "combo":
             var = tk.StringVar(value=str(f.get("default", "")))
             width = max(12, min(28, max((len(str(o)) for o in f.get("options", [])), default=12) + 2))
-            with_hint(lambda b: ttk.Combobox(b, textvariable=var, values=f.get("options", []), state="readonly",
+            with_hint(lambda b: ttk.Combobox(b, textvariable=var, values=f.get("options", []),
+                                             state="normal" if f.get("editable") else "readonly",
                                              width=width))
             self.widgets[key] = var
         elif typ in ("int", "float"):
@@ -944,9 +945,11 @@ class ModeForm(ttk.Frame):
         for f in self.spec["fields"]:
             if f["key"] in v:
                 val = v[f["key"]]
-                if f["type"] == "combo" and str(val) not in [str(o) for o in f["options"]]:
+                if f["type"] == "combo" and not f.get("editable") and str(val) not in [str(o) for o in f["options"]]:
                     val = {"True": "141"}.get(str(val), f["default"])      # e.g. the old window checkbox
                 self.widgets[f["key"]].set(val)
+        if hasattr(self, "sheet"):
+            self.sheet.follow_prompt()
 
     # ---- saved setups (data/saved/<mode>.json)
     def _saved_file(self) -> Path:
@@ -1037,6 +1040,8 @@ class ModeForm(ttk.Frame):
         msg = str(e)
         if msg.startswith("err_preset_lora:"):
             msg = self.t("err_preset_lora", name=msg.split(":", 1)[1])
+        elif msg.startswith("err_ratio:"):
+            msg = self.t("err_ratio", name=msg.split(":", 1)[1])
         elif msg.startswith("err_two_distill:"):
             msg = self.t("err_two_distill", name=msg.split(":", 1)[1])
         elif msg.startswith("err_pins_count:"):

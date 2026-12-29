@@ -7,6 +7,7 @@ and a finished picture is recognised by its own prompt and cut with the matching
 from __future__ import annotations
 
 import re
+import time
 from pathlib import Path
 from typing import Callable
 
@@ -20,8 +21,8 @@ from .refmod_view import Gallery  # noqa: F401 - used by the image tabs
 # side: large view left, small ones in two columns right.  top (wide subjects): large view above, small ones below.
 SUBJECT = {"suit": "masked suit hero", "mech": "robot", "beast": "animal", "bird": "bird",
            "dino2": "two-legged dinosaur", "dino4": "four-legged dinosaur", "object": "object", "open": "container with a door or lid", "vehicle": "vehicle",
-           "weapon": "weapon", "scene": "place"}                # not a person: a reference picture may be used
-SETS = {                                                       # first = the large view; the first five are the 5-view sheet
+           "weapon": "weapon", "scene": "place", "ring": "surrounding place"}                # not a person: a reference picture may be used
+SETS = {                                                       # first = the large view, the front (weapon: its flat side); the first five are the 5-view sheet
     "person": ["portrait", "body_front", "body_34", "body_side", "body_back", "head_34", "head_side"],
     "face": ["portrait", "face_smile", "face_laugh", "face_talk", "face_angry", "face_sad", "face_surprised"],
     "suit": ["suit_helmet", "suit_front", "suit_34", "suit_side", "suit_back", "suit_helmet_side", "suit_belt"],
@@ -29,17 +30,19 @@ SETS = {                                                       # first = the lar
              "mech_full_back"],
     "beast": ["pet_face", "pet_stand_side", "pet_sit_front", "pet_back", "pet_face_side", "pet_face_34", "pet_lie"],
     "bird": ["pet_face", "bird_side", "bird_spread", "bird_back", "pet_face_side", "pet_face_34", "bird_fly"],
-    "dino2": ["dino_side", "dino_head", "dino_front", "dino_back", "dino_34", "dino_head_front", "dino_feet"],
-    "dino4": ["dino_side", "dino_head", "dino_front", "dino_back", "dino_34", "dino_head_front", "dino_feet"],
-    "object": ["obj_34", "obj_front", "obj_side", "obj_back", "obj_detail", "obj_top", "obj_side2"],
-    "open": ["obj_34", "obj_front", "obj_side", "obj_back", "door_open", "door_open_front", "door_handle"],
-    "vehicle": ["car_34_front", "obj_front", "obj_side", "obj_back", "obj_top", "car_34_rear", "obj_detail"],
+    "dino2": ["dino_front", "dino_side", "dino_back", "dino_head", "dino_34", "dino_head_front", "dino_feet"],
+    "dino4": ["dino_front", "dino_side", "dino_back", "dino_head", "dino_34", "dino_head_front", "dino_feet"],
+    "object": ["obj_front", "obj_side", "obj_back", "obj_34", "obj_detail", "obj_top", "obj_side2"],
+    "open": ["obj_front", "obj_side", "obj_back", "obj_34", "door_open", "door_open_front", "door_handle"],
+    "vehicle": ["obj_front", "obj_side", "obj_back", "car_34_front", "obj_top", "car_34_rear", "obj_detail"],
     "weapon": ["wpn_left", "wpn_right", "obj_34", "wpn_end", "wpn_grip", "obj_top", "wpn_rear"],
+    "ring": ["rg_front", "rg_right", "rg_back", "rg_left", "rg_top", "rg_front_right", "rg_front_left"],
     "scene": ["sc_wide", "sc_left", "sc_right", "sc_reverse", "sc_detail", "sc_middle", "sc_high"],
 }
 COUNTS = (7, 5)
 SHAPES = {"wide": 16 / 9, "square": 1.0, "tall": 9 / 16}       # proportions of one panel
-AUTO = {"dino2": "wide", "dino4": "wide", "suit": "person", "mech": "person", "vehicle": "wide", "weapon": "wide", "scene": "wide"}
+AUTO = {"dino2": "wide", "dino4": "wide", "suit": "person", "mech": "person", "vehicle": "wide", "weapon": "wide", "scene": "wide", "ring": "wide"}
+PLACES = ("scene", "ring")
 _STUDIO = "Only the backdrop is light grey, a seamless studio backdrop with soft even light; the subject keeps its full colours. "
 VIEW = {"head_front": "head and shoulders, front view", "head_34": "head and shoulders, three-quarter view", "head_side": "head and shoulders, strict side profile facing left",
         "portrait": "large portrait from the chest up, front view, calm expression", "face_smile": "head and shoulders from the front, gentle smile",
@@ -61,6 +64,11 @@ VIEW = {"head_front": "head and shoulders, front view", "head_34": "head and sho
         "bird_fly": "the whole bird in flight, side view", "obj_side2": "complete, strict view from the other side",
         "door_open_front": "door or lid wide open, front view, inside visible", "wpn_rear": "view from the rear end",
         "sc_high": "high view from above",
+        "rg_front": "looking straight ahead, 0 degrees", "rg_right": "turned 90 degrees to the right, what lies on the right side",
+        "rg_back": "turned 180 degrees, what lies behind", "rg_left": "turned 90 degrees to the left, what lies on the left side",
+        "rg_top": "the whole place seen from high above, showing where everything stands",
+        "rg_front_right": "turned 45 degrees to the right, the corner between ahead and right",
+        "rg_front_left": "turned 45 degrees to the left, the corner between ahead and left",
         "dino_side": "the whole dinosaur from the snout to the tip of the tail, strict side view facing left",
         "dino_head": "close shot of the head and neck, strict side profile facing left, mouth slightly open",
         "dino_front": "the whole dinosaur, front view", "dino_back": "the whole dinosaur from behind, tail towards the camera",
@@ -118,6 +126,10 @@ _BODY = {
     "dino2": "The dinosaur stands on two strong hind legs only, the two small arms are held free in front of the chest, body level, "
              "long tail held straight behind as a counterweight. ",
     "dino4": "The dinosaur stands on four sturdy pillar-like legs, all four feet on the floor, long tail behind the body. ",
+    "ring": "The same quiet empty surrounding place in every panel, a full 360 degree look around. The camera stands on one spot in the "
+            "middle at eye level with a 90 degree wide lens and only turns; the picture from above is the one exception. Neighbouring "
+            "directions continue each other: the right edge of the view ahead meets the left edge of the view to the right, and so on "
+            "around the circle. Same architecture, layout, objects, materials, horizon height, time of day and light direction. ",
     "scene": "The same quiet empty place in every panel with the same architecture, layout, objects, materials, time of day and light. ",
 }
 _THING = ("The same single {} in every panel, standing alone, with the same shape, proportions, materials, "
@@ -138,14 +150,21 @@ def kind_of(category: str, count: int, shape: str = "auto") -> str:
 
 
 def _shape(category: str, shape: str) -> str:
+    if custom(shape):
+        return "wide" if custom(shape) > 1.3 else "custom"      # wide subjects: large view on top
     if category in ("person", "face"):
         return category                                        # always the same: a head and a standing body fit 2:3, a face 1:1
     return shape if shape in SHAPES else AUTO.get(category, "square")
 
 
+def custom(shape: str) -> float:
+    """Proportions of one panel typed by the user ("4:3"), 0 for the named outlines."""
+    return 0.0 if shape == "auto" or shape in SHAPES else core.ratio_value(shape)
+
+
 def ratio(category: str, count: int, shape: str = "auto") -> str:
     """Canvas on which all panels get the proportions of the subject."""
-    p = {"person": 2 / 3, "face": 1.0, **SHAPES}[_shape(category, shape)]
+    p = custom(shape) or {"person": 2 / 3, "face": 1.0, **SHAPES}[_shape(category, shape)]
     k = {("side", 5): 2, ("side", 7): 5 / 3, ("top", 5): 1 / 2, ("top", 7): 3 / 5}[(kind_of(category, count, shape).split("|")[2], count)]
     return f"{p * k:.2f}:1"
 
@@ -168,7 +187,7 @@ def layout(kind: str, style: str = "auto", colours: str = "") -> str:
         text += "Its door or lid is closed in every picture that is not described as open. "
     _, look, drawn = STYLES[style]
     text += (f"Main colours of the subject in every panel: {colours}. " if colours else "") + look
-    return (text + ("" if c == "scene" else _FLAT if drawn else _STUDIO) + "Thin straight white lines between the pictures, everything stays inside its "
+    return (text + ("" if c in PLACES else _FLAT if drawn else _STUDIO) + "Thin straight white lines between the pictures, everything stays inside its "
             "picture. Clean plain pictures without captions.")
 
 
@@ -205,7 +224,7 @@ def strip(prompt: str) -> str:
     if not layout_of(prompt):
         return str(prompt).strip()
     text = _HEAD.sub("", _PART.sub("", _flat(prompt)).strip()).strip()
-    return "" if text == "." else text
+    return text[:-1] if text.endswith(".") else text           # the full stop added by build()
 
 
 def style_of(prompt: str) -> str:
@@ -269,7 +288,7 @@ def _split(gray: np.ndarray, pos: float, reach: float = 0.14, default: int = -1)
     one first; then for a thin line close to `pos`; else `default` or the nominal place."""
     w = gray.shape[1]
     a, b = max(0, int((pos - reach) * w)), min(w, int((pos + reach) * w) + 1)
-    white = np.percentile(gray[:, a:b], 10, axis=0) >= 236
+    white = np.percentile(gray[::max(1, len(gray) // 500), a:b], 10, axis=0) >= 236      # 500 samples per column are plenty
     runs, start = [], None
     for i, on in enumerate([*white, False]):
         if on and start is None:
@@ -287,7 +306,9 @@ def _split(gray: np.ndarray, pos: float, reach: float = 0.14, default: int = -1)
 def _inner(im: Image.Image) -> Image.Image:
     """Without the white gutters (and what lies beyond them) when the drawn pictures are not exactly on the nominal grid."""
     for axis in (0, 1, 0):
-        a = np.asarray(im.convert("RGB"), dtype=np.int16).min(2)
+        step = max(1, (im.height if axis == 0 else im.width) // 600)
+        a = np.asarray(im)[::step] if axis == 0 else np.asarray(im)[:, ::step]
+        a = a.min(2)
         white = (a >= 243).mean(axis) > 0.975                   # columns, then rows
         n = len(white)
         hit = np.flatnonzero(white)
@@ -323,7 +344,17 @@ def upper_half(im: Image.Image, force: bool = False) -> Image.Image:
     return im.crop((max(0, int(cols[0]) - m), max(0, top - m), min(w, int(cols[-1]) + m), cut_y))
 
 
-def cut(path: str, kind: str, out: Path) -> list[str]:
+def order_of(prompt: str) -> list[str]:
+    """Views in the order this sheet was asked for, so sheets made with another order still get the right names."""
+    kind = layout_of(prompt)
+    want, flat = names(kind), _flat(prompt)
+    m = re.search(r"Large picture: (.*?)\. Small pictures, row by row from left to right: (.*?)\. ", flat)
+    back = {VIEW[v]: v for v in SETS[cat(kind)]}
+    got = [back.get(x) for x in [m[1], *m[2].split("; ")]] if m else []
+    return got if len(got) == len(want) and all(got) and len(set(got)) == len(got) else want
+
+
+def cut(path: str, kind: str, out: Path, order: list[str] | None = None) -> list[str]:
     """Panels of a sheet as PNG files, the large one first, without the separating lines."""
     with Image.open(path) as im:
         im = im.convert("RGB")
@@ -350,10 +381,10 @@ def cut(path: str, kind: str, out: Path) -> list[str]:
         old.unlink()
     m = max(3, round(max(w, h) * 0.004))
     files = []
-    for name, (x1, y1, x2, y2) in zip(names(kind), boxes):
+    for name, (x1, y1, x2, y2) in zip(order or names(kind), boxes):
         f = out / f"{name}.png"
         part = _inner(im.crop((x1 + m, y1 + m, x2 - m, y2 - m)))
-        (upper_half(part) if name.startswith("mech_half") else part).save(f)
+        (upper_half(part) if name.startswith("mech_half") else part).save(f, compress_level=1)
         files.append(str(f))
     return files
 
@@ -387,7 +418,7 @@ def views(rec: dict) -> list[Path]:
     st = state(rec)
     stale = st.get("cut") != CUT and not st.get("built") and not st.get("off") and not (out / "_old").is_dir()
     if stale or not all(f.is_file() for f in files):           # sheets cut by an older version are cut again, unless adjusted
-        files = [Path(p) for p in cut(rec["out"], kind, out)]
+        cut(rec["out"], kind, out, order_of(rec["values"]["prompt"]))
         set_state(rec, cut=CUT)
     return files
 
@@ -450,8 +481,34 @@ def single(rec: dict, view: str) -> tuple[str, list[str], str]:
     paint = colours_of(rec["values"]["prompt"])
     text += f"One single picture: {VIEW[view]}. " + (f"Main colours: {paint}. " if paint else "") + (
         f"Drawn as {look}. " if look else "") + sentence.replace(", identical in every panel", "").replace(" in every panel", "") + (desc + ". " if desc else "")
-    text += "Same architecture, objects and light." if cat(kind) == "scene" else "Same shape and details, centred. " + (_FLAT if drawn else _STUDIO)
+    text += "Same architecture, objects and light." if cat(kind) in PLACES else "Same shape and details, centred. " + (_FLAT if drawn else _STUDIO)
     return text.strip(), pics, shape
+
+
+def region(rec: dict, src: str, box: tuple) -> str:
+    """The chosen part of a picture at full resolution, as a file beside the views."""
+    with Image.open(src) as im:
+        im = ImageOps.exif_transpose(im).convert("RGB")
+        a, b, c, d = box
+        im = im.crop((round(a * im.width), round(b * im.height), round(c * im.width), round(d * im.height)))
+    out = folder(rec) / "_part" / f"{Path(src).stem}_{int(time.time() * 1000)}.png"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    im.save(out)
+    return str(out)
+
+
+def close_up(rec: dict, part: str, src: str) -> tuple[str, list[str], str]:
+    """(prompt, references, ratio) to draw the chosen part large; the whole picture is there for its context."""
+    kind = usable(rec)
+    look, sentence, drawn = STYLES[style_of(rec["values"]["prompt"])]
+    what, paint = SUBJECT.get(cat(kind), "character"), colours_of(rec["values"]["prompt"])
+    with Image.open(part) as im:
+        r = min(2.0, max(0.5, im.width / im.height))
+    text = (f"Close-up of exactly the part shown in <Picture 1>. It belongs to the {what} in <Picture 2>. The same part, same framing and "
+            "same angle as <Picture 1>, it fills the whole picture, with crisp fine detail; shapes, colours, material and markings follow "
+            "the references exactly. " + (f"Main colours: {paint}. " if paint else "") + (f"Drawn as {look}. " if look else "")
+            + sentence.replace(", identical in every panel", "").replace(" in every panel", ""))
+    return text.strip(), [part, src], f"{r:.2f}:1"
 
 
 def tiles(rec: dict, label: Callable[[str], str]) -> list[dict]:

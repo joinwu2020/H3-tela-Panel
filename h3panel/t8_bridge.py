@@ -927,7 +927,8 @@ def _enhance(mode: str, values: dict[str, Any], s: dict) -> str:
                 raise T8Error("t8_no_image")
             pics = values.get("pics") or []
             out = _call(h3i.MiniMaxH3ImagePromptEnhancer.execute, prompt=brief,
-                        task_type=c.EDIT if pics else c.T2I, aspect_ratio=values.get("ratio") or "auto",
+                        task_type=c.EDIT if pics else c.T2I, 
+                        aspect_ratio=values["ratio"] if values.get("ratio") in ("3:4", "4:3", "1:1", "9:16", "16:9") else "auto",
                         reference_images=_refs(pics, int(getattr(h3i, "MAX_IMAGES", 16))) if pics else None,
                         target_words=0, max_corrections=1, seed=seed, **prov)
             return str(tuple(out)[0]).strip()

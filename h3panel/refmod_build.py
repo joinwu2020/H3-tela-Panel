@@ -74,6 +74,6 @@ def from_sheet(s, rec: dict, name: str = "") -> Path:
     dst, n = folder(s) / f"{stem}.safetensors", 2
     while dst.exists():
         dst, n = folder(s) / f"{stem}_{n}.safetensors", n + 1
-    compile_to(s, dst, items, "" if sheets.cat(kind) == "scene" else "object" if sheets.cat(kind) in sheets.SUBJECT else "character", "bf16")
+    compile_to(s, dst, items, "" if sheets.cat(kind) in sheets.PLACES else "object" if sheets.cat(kind) in sheets.SUBJECT else "character", "bf16")
     sheets.set_state(rec, built=str(dst))
     return dst

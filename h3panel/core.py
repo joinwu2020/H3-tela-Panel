@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261229.1"
+PANEL_VERSION = "20261229.2"
 import hashlib
 import json
 import os
@@ -494,8 +494,18 @@ def snap32(v: float) -> int:
 
 
 def ratio_value(r: str) -> float:
-    a, b = (float(x) for x in r.split(":"))
+    """"16:9", "2.35:1", "16/9", "1920x1080" or a plain number; anything typed that makes no sense is a readable error."""
+    m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*(?:[:：/xX×*]\s*(\d+(?:\.\d+)?))?\s*", str(r))
+    a, b = (float(m[1]), float(m[2] or 1)) if m else (0.0, 0.0)
+    if not a or not b or not 1 / 8 <= a / b <= 8:
+        raise JobError(f"err_ratio:{r}")
     return a / b
+
+
+def exact_size(r: str) -> str:
+    """"1920x1080" typed as ratio means these pixels (rounded to 32), whatever the megapixel field says."""
+    m = re.fullmatch(r"\s*(\d{3,4})\s*[xX×*]\s*(\d{3,4})\s*", str(r))
+    return "x".join(str(max(256, round(int(x) / 32) * 32)) for x in m.groups()) if m else ""
 
 
 def video_size(ratio: str, side: int) -> str:
@@ -525,6 +535,8 @@ def auto_size(srcs: list[str], side: int, s: "Settings | None" = None) -> str:
 
 def image_size(ratio: str, mp: float) -> str:
     r = ratio_value(ratio)
+    if exact_size(ratio):
+        return exact_size(ratio)
     return f"{round((mp * 1e6 * r) ** 0.5 / 32) * 32}x{round((mp * 1e6 / r) ** 0.5 / 32) * 32}"
 
 
@@ -596,7 +608,7 @@ MODES: dict[str, dict[str, Any]] = {
     "img": {"image": True, "ckpt_hint": r"h3[-_]?image|image", "fields": [
         {"key": "pics", "type": "files", "kind": "image", "optional": True, "label": "f_pics_opt"},
         {"key": "img_steps", "type": "int", "default": 6, "min": 1, "max": 80},
-        {"key": "ratio", "type": "combo", "options": IMAGE_RATIOS, "default": "3:4"},
+        {"key": "ratio", "type": "combo", "options": IMAGE_RATIOS, "default": "3:4", "editable": True},
         {"key": "mp", "type": "combo", "options": MP_TIERS, "default": "4"},
         {"key": "count", "type": "int", "default": 1, "min": 1, "max": 20},
     ]},
@@ -724,7 +736,7 @@ MODES["ideo"] = {"ckpt_hint": r"ideogram", "ckpt_only": r"ideogram", "image": Tr
     {"key": "task", "type": "combo", "options": IDEO_TASKS, "default": "t2i"},
     {"key": "pics", "type": "files", "kind": "image", "optional": True, "label": "f_pics_opt"},
     {"key": "ratio", "type": "combo", "options": ["auto", "1:1", "3:4", "4:3", "2:3", "3:2", "9:16", "16:9", "2:1", "3:1"],
-     "default": "auto"},
+     "default": "auto", "editable": True},
     {"key": "ideo_mp", "type": "combo", "options": ["1", "1.5", "2", "4"], "default": "1"},
     {"key": "ideo_mask", "type": "file", "kind": "image", "optional": True},       # inpaint: white = repaint
     {"key": "ideo_feather", "type": "int", "default": 20, "min": 0, "max": 200},
@@ -740,6 +752,8 @@ PRESETS["ideo"] = [{"id": "ideo12"}]
 def ideo_size(ratio: str, mp: float) -> str:
     """Multiples of 32, each side 256..4096, ≤ 16.7 MP, ≤ 6:1."""
     r = max(1 / 6, min(6.0, ratio_value(ratio)))
+    if exact_size(ratio):
+        return "x".join(str(min(4096, int(x))) for x in exact_size(ratio).split("x"))
     area = mp * 1024 * 1024                       # 1 = 1K (1024×1024), 4 = 2K (2048×2048)
     w = max(256, min(4096, round((area * r) ** 0.5 / 32) * 32))
     h = max(256, min(4096, round((area / r) ** 0.5 / 32) * 32))
