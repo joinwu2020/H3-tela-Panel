@@ -1,291 +1,20 @@
 # -*- coding: utf-8 -*-
 """RefMod compiler: `tela refmod` bakes pictures / a clip / a voice into a reusable latent (.safetensors in
 models/refmods). Preview: the sources before compiling, and what a compiled RefMod really contains. Use the result in the Multi-ref and Viggle tabs (RefMod field). Same flags as Tela-H3-Studio v0.4.8."""
-import random
 import re
 import subprocess
 import threading
-import time
 import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, ttk
+from tkinter import ttk
 
 from h3panel import core
-from h3panel import charsheet as cs
 from h3panel import refmod_view as rv
-from h3panel.widgets import FileList, ScrollFrame, enable_drop, model_picker, open_path
+from h3panel import sheets
+from h3panel.widgets import FileList, model_picker, open_path
 
 ORDER = 47
 TITLE_KEY = "tab_refmod"
-
-
-class CharacterTab(ttk.Frame):
-    """Reference picture → full-body front → 2 x 2 sheets → 8 full-size views → one RefMod."""
-
-    def __init__(self, master, app, on_built):
-        super().__init__(master, padding=12)
-        self.app, self.t, self.on_built = app, app.t, on_built
-        self.builder, self.sel, self.busy = None, set(), False
-        self.columnconfigure(1, weight=1)
-        ttk.Label(self, text=self.t("ch_hint"), foreground="#666", wraplength=1000, justify="left").grid(
-            row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
-        self.name, self.desc = tk.StringVar(), tk.StringVar()
-        self.engine = tk.StringVar(value="ideo")
-        self.mp = tk.StringVar(value="1")
-        self.seed = tk.StringVar(value="-1")
-        ttk.Label(self, text=self.t("ch_name")).grid(row=1, column=0, sticky="w", padx=(0, 8))
-        row = ttk.Frame(self)
-        row.grid(row=1, column=1, sticky="ew", pady=3)
-        self.name_box = ttk.Combobox(row, textvariable=self.name, width=24)
-        self.name_box.pack(side="left")
-        self.name_box.configure(postcommand=self._names)
-        self.name_box.bind("<<ComboboxSelected>>", lambda e: self.load())
-        self.name_box.bind("<FocusOut>", lambda e: self.load())
-        for text, val in (("Ideogram 4.6", "ideo"), ("H3 Image", "img")):
-            ttk.Radiobutton(row, text=text, value=val, variable=self.engine).pack(side="left", padx=(12, 0))
-        ttk.Label(row, text="seed").pack(side="left", padx=(14, 4))
-        ttk.Entry(row, textvariable=self.seed, width=12).pack(side="left")
-        ttk.Label(row, text=self.t("ch_mp")).pack(side="left", padx=(14, 4))
-        ttk.Combobox(row, textvariable=self.mp, values=["0.5", "1", "2"], width=5, state="readonly").pack(side="left")
-        ttk.Label(self, text=self.t("ch_desc")).grid(row=2, column=0, sticky="nw", padx=(0, 8), pady=3)
-        self.text = tk.Text(self, height=2, wrap="word", font=("TkDefaultFont", 10))
-        self.text.grid(row=2, column=1, sticky="ew", pady=3)
-        bar = ttk.Frame(self)
-        bar.grid(row=3, column=0, columnspan=2, sticky="w", pady=(4, 2))
-        self.btns = []
-        for i, (key, fn) in enumerate((("ch_pick", self.pick_ref), ("ch_all", self.run_all), ("ch_s1", self.run_base),
-                                       ("ch_s2", self.run_sheets), ("ch_s3", self.run_views), ("ch_s4", self.compile))):
-            b = ttk.Button(bar, text=self.t(key), command=fn)
-            b.grid(row=0, column=i, padx=(0, 5))
-            self.btns.append(b)
-        bar2 = ttk.Frame(self)
-        bar2.grid(row=4, column=0, columnspan=2, sticky="w", pady=(0, 4))
-        self.stop_btn = ttk.Button(bar2, text="■ " + self.t("ch_stop"), command=self.stop, state="disabled")
-        self.stop_btn.pack(side="left", padx=(0, 5))
-        for key, fn in (("ch_redo", self.redo), ("ch_folder", self.open_dir), ("ch_prompt", self.copy_prompt)):
-            b = ttk.Button(bar2, text=self.t(key), command=fn)
-            b.pack(side="left", padx=(0, 5))
-            if key == "ch_redo":
-                self.btns.append(b)
-        self.msg = ttk.Label(self, text="", foreground="#06c", wraplength=1000, justify="left")
-        self.msg.grid(row=5, column=0, columnspan=2, sticky="w")
-        self.gal = rv.Gallery(self, lambda it: open_path(it["path"]) if it.get("path") else None, on_click=self.toggle)
-        self.gal.grid(row=6, column=0, columnspan=2, sticky="nsew", pady=(4, 0))
-        self.rowconfigure(6, weight=1, minsize=300)
-        enable_drop(self.gal.cv, lambda paths: paths and self.use_ref(paths[0]))
-        self.show()
-
-    # ---- state
-    def _names(self):
-        self.name_box["values"] = sorted(p.name for p in cs.ROOT.iterdir() if p.is_dir()) if cs.ROOT.is_dir() else []
-
-    def load(self):
-        n = cs.slug(self.name.get())
-        if self.busy or not n or n == getattr(self, "_shown", ""):
-            return
-        self._shown = n
-        st = cs.load_state(n)
-        if st:
-            self.text.delete("1.0", "end")
-            self.text.insert("1.0", st.get("desc", ""))
-            self.engine.set(st.get("engine", "ideo"))
-        self.sel.clear()
-        self.show()
-
-    def _begin(self):
-        n = cs.slug(self.name.get())
-        if not n:
-            self.say(self.t("ch_need_name"), "#c00")
-            return None
-        self.name.set(n)
-        self._shown = n
-        cs.save_state(n, {**cs.load_state(n), "desc": self.text.get("1.0", "end").strip(), "engine": self.engine.get()})
-        return cs.Builder(self.app.queue, self.app.settings, n, self.engine.get(),
-                          lambda k: self.app.call_soon(lambda: (self.say(self.t("ch_working", what=self.t("cv_" + k))), self.show())))
-
-    def say(self, text, color="#06c"):
-        self.msg.configure(text=text, foreground=color)
-
-    def _seed(self):
-        try:
-            v = int(self.seed.get())
-        except ValueError:
-            v = -1
-        return v if v > 0 else random.randint(1, 2**31 - 1)
-
-    def _go(self, steps):
-        """steps(builder) in a thread; pictures appear as they are finished."""
-        if self.busy:
-            return
-        b = self._begin()
-        if not b:
-            return
-        self.busy, self.builder = True, b
-        for x in self.btns:
-            x.configure(state="disabled")
-        self.stop_btn.configure(state="normal")
-        self.say(self.t("ch_working", what=""))
-
-        def work():
-            text, color = self.t("ch_done"), "#080"
-            try:
-                r = steps(b)
-                text = r or text
-            except cs.Stopped:
-                text, color = self.t("ch_stopped"), "#c60"
-            except Exception as e:  # noqa: BLE001
-                text, color = core.error_text(self.t, e), "#c00"
-
-            def fin():
-                self.busy, self.builder = False, None
-                for x in self.btns:
-                    x.configure(state="normal")
-                self.stop_btn.configure(state="disabled")
-                self.say(text, color)
-                self.show()
-            self.app.call_soon(fin)
-        threading.Thread(target=work, daemon=True).start()
-
-    def stop(self):
-        if self.builder:
-            self.builder.cancel()
-
-    # ---- steps
-    def _ref_ok(self):
-        if (cs.folder(self.name.get() or "_") / "ref.png").is_file():
-            return True
-        self.say(self.t("err_char_ref"), "#c00")
-        return False
-
-    def run_base(self):
-        if self._ref_ok():
-            d, seed = self.text.get("1.0", "end").strip(), self._seed()
-            self._go(lambda b: (b.emit("base"), b.base(d, seed))[1])
-
-    def pick_ref(self):
-        f = filedialog.askopenfilename(parent=self, filetypes=[("PNG / WebP / JPG", "*.png *.webp *.jpg *.jpeg")],
-                                       initialdir=str(core.output_dir(self.app.settings)))
-        if f:
-            self.use_ref(f)
-
-    def use_ref(self, f):
-        if not cs.slug(self.name.get()):                       # name it after the file when nothing was typed
-            self.name.set(cs.slug(Path(f).stem) or "character")
-        if Path(f).suffix.lower() in core.EXT["image"]:
-            self._go(lambda b: (b.set_reference(f), self.t("ch_ref_ok"))[1])
-
-    def _need(self, pattern):
-        d = cs.folder(self.name.get() or "_")
-        if any(d.glob(pattern)):
-            return True
-        self.say(self.t("ch_need_prev"), "#c00")
-        return False
-
-    def run_sheets(self):
-        if self._need("base.png"):
-            seed = self._seed()
-            self._go(lambda b: b.sheets(seed))
-
-    def run_views(self):
-        if self._need("cell_*.png"):
-            seed = self._seed()
-            self._go(lambda b: b.views(seed))
-
-    def redo(self):
-        """New attempt for the marked views only."""
-        if not self.sel:
-            return self.say(self.t("ch_need_sel"), "#c00")
-        keys, seed = list(self.sel), random.randint(1, 2**31 - 1)
-        if self._need("cell_*.png"):
-            self._go(lambda b: b.views(seed, keys))
-
-    def run_all(self):
-        """Everything that is still missing, then compile."""
-        d = cs.folder(self.name.get() or "_")
-        desc, seed, mp = self.text.get("1.0", "end").strip(), self._seed(), self.mp.get()
-        if not (d / "base.png").is_file() and not self._ref_ok():
-            return
-
-        def steps(b):
-            if not (b.dir / "base.png").is_file():
-                b.emit("base")
-                b.base(desc, seed)
-            for kind in cs.SHEETS:
-                if not all((b.dir / f"cell_{v[0]}.png").is_file() for v in cs.VIEWS if v[1] == kind):
-                    b.sheets(seed, kind)
-            left = [v[0] for v in cs.VIEWS if not (b.dir / f"view_{v[0]}.png").is_file()]
-            b.views(seed, left)
-            return self._compile(b, mp, desc, [])
-        self._go(steps)
-
-    def compile(self):
-        if self._need("cell_*.png"):
-            mp, desc, skip = self.mp.get(), self.text.get("1.0", "end").strip(), list(self.sel)
-            self._go(lambda b: self._compile(b, mp, desc, skip))
-
-    def _compile(self, b, mp, desc, skip):
-        """`tela refmod` with every view that is not marked."""
-        files = [p for v in cs.VIEWS if v[0] not in skip for p in [b.picture(v[0])] if p]
-        if not files:
-            raise RuntimeError(self.t("ch_need_prev"))
-        while self.app.queue.current and not b.stop:           # both need the GPU
-            time.sleep(0.3)
-        if b.stop:
-            raise cs.Stopped
-        self.app.queue.serve.stop()
-        b.emit("compile")
-        s = self.app.settings
-        cmd = refmod_command(s, [(str(f), f":{mp}mp") for f in files], "character", desc[:300], "bf16", b.name)
-        lines = [core.command_preview(cmd)]
-        exe = Path(cmd[0])
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                             creationflags=core.TELA_FLAGS, env=core.tela_env(), cwd=str(exe.parent) if exe.is_file() else None)
-        core._read_lines(p.stdout, lines.append)
-        if p.wait():
-            raise RuntimeError("\n".join(lines[-6:]))
-        out = core.models_dir(s) / "refmods" / f"{b.name}.safetensors"
-        self.app.call_soon(lambda: self.on_built(out, lines))
-        return self.t("ch_built", name=out.name, n=len(files))
-
-    # ---- view
-    def toggle(self, it):
-        k = it.get("key")
-        if k and not self.busy and k not in ("ref", "base"):
-            self.sel ^= {k}
-            self.show()
-
-    def show(self):
-        n = cs.slug(self.name.get())
-        d = cs.folder(n) if n else None
-        items = []
-        todo = [("ref", d / "ref.png"), ("base", d / "base.png")] if d else []
-        if d and any(d.glob("cell_*.png")):
-            todo = []
-            for key, *_ in cs.VIEWS:
-                p = next((q for q in (d / f"view_{key}.png", d / f"cell_{key}.png") if q.is_file()), None)
-                if p:
-                    todo.append((key, p))
-        for key, p in todo:
-            if not p.is_file():
-                continue
-            try:
-                fr = rv.media_frames(str(p), "", box=520)
-            except OSError:
-                continue
-            raw = p.name.startswith("cell_")
-            items.append({"key": key, "path": str(p), "frames": fr, "mark": "#ff5a4d" if key in self.sel else "",
-                          "caption": self.t("cv_" + key) + (self.t("ch_raw") if raw else "")})
-        self.gal.show(items, self.t("ch_empty"))
-
-    def open_dir(self):
-        d = cs.folder(self.name.get()) if cs.slug(self.name.get()) else cs.ROOT
-        d.mkdir(parents=True, exist_ok=True)
-        open_path(str(d))
-
-    def copy_prompt(self):
-        self.clipboard_clear()
-        self.clipboard_append(cs.video_prompt())
-        self.say(self.t("ch_copied"))
 
 
 def refmod_command(s, items, concept, desc, dtype, name):
@@ -309,6 +38,16 @@ class RefModTab(ttk.Frame):
         r = 0
         ttk.Label(self, text=self.t("rm_hint"), foreground="#666", wraplength=900, justify="left").grid(
             row=r, column=0, columnspan=3, sticky="w", pady=(0, 8))
+        r += 1
+        ttk.Label(self, text=self.t("rm_sheet")).grid(row=r, column=0, sticky="w", padx=(0, 8))
+        sb = ttk.Frame(self)                             # multi-view sheets made in the image / Ideogram tabs
+        sb.grid(row=r, column=1, sticky="ew", pady=3)
+        self._sheets = []
+        self.sheet_box = ttk.Combobox(sb, state="readonly", width=44, postcommand=self.list_sheets)
+        self.sheet_box.pack(side="left")
+        ttk.Button(sb, text=self.t("rm_sheet_load"), command=self.load_sheet).pack(side="left", padx=6)
+        self.sheet_msg = ttk.Label(sb, text="", foreground="#06c")
+        self.sheet_msg.pack(side="left", padx=4)
         r += 1
         ttk.Label(self, text=self.t("rm_items")).grid(row=r, column=0, sticky="nw", padx=(0, 8))
         self.items = FileList(self, "media", self.t, on_change=self.show_sources)
@@ -370,6 +109,41 @@ class RefModTab(ttk.Frame):
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    # ---- multi-view sheets from the image tabs
+    def list_sheets(self):
+        self._sheets = [h for h in self.app.queue.history if h.get("mode") in ("img", "ideo") and sheets.usable(h)]
+        self.sheet_box["values"] = [Path(h["out"]).name for h in self._sheets]
+
+    def load_sheet(self):
+        """Cut the chosen (or the latest) sheet and put its single views into the material list."""
+        want = self.sheet_box.get()
+        self.list_sheets()
+        rec = next((h for h in self._sheets if Path(h["out"]).name == want), self._sheets[0] if self._sheets else None)
+        if rec is None:
+            self.sheet_msg.configure(text=self.t("sheet_none"), foreground="#c00")
+            return
+        self.sheet_box.set(Path(rec["out"]).name)
+        self.sheet_msg.configure(text=self.t("sheet_loading"), foreground="#06c")
+
+        def work():
+            try:
+                items, err = sheets.tiles(rec, self.t), ""
+            except Exception as e:  # noqa: BLE001
+                items, err = [], str(e)
+            self.app.call_soon(lambda: done(items, err))
+
+        def done(items, err):
+            if err:
+                self.sheet_msg.configure(text=err, foreground="#c00")
+                return
+            self.items.set([i["path"] for i in items])
+            self.name.set(Path(rec["out"]).stem)
+            self.concept.set("character")
+            self.desc.set(sheets.strip(rec["values"]["prompt"])[:300])
+            self.sheet_msg.configure(text=self.t("rm_sheet_ok", n=len(items)), foreground="#080")
+
+        threading.Thread(target=work, daemon=True).start()
+
     # ---- preview
     def _load(self, work, done):
         """work() in a thread, done(result) on the UI thread unless something newer was asked for meanwhile."""
@@ -400,7 +174,8 @@ class RefModTab(ttk.Frame):
         def work():
             out, ff = [], core._ff_tool("ffmpeg", s)
             for i, p in enumerate(files, 1):
-                it = {"caption": f"{i}. {Path(p).name}", "path": p, "frames": []}
+                view = Path(p).parent.parent == core.DATA / "sheets"
+                it = {"caption": f"{i}. " + (self.t("sv_" + Path(p).stem) if view else Path(p).name), "path": p, "frames": []}
                 if Path(p).suffix.lower() in core.EXT["audio"]:
                     it["text"] = "♪ " + self.t("rm_audio")
                 else:
@@ -551,7 +326,6 @@ class RefModTab(ttk.Frame):
 
         threading.Thread(target=work, daemon=True).start()
 
-
     def _built(self, name: str):
         """Show the new RefMod right after compiling."""
         f = self.rdir() / f"{name}.safetensors"
@@ -561,20 +335,6 @@ class RefModTab(ttk.Frame):
 
 
 def build(parent, app):
-    nb = ttk.Notebook(parent)
-    nb.pack(fill="both", expand=True)
-    pages = []
-    for key in ("rm_page_char", "rm_page_raw"):
-        sf = ScrollFrame(nb)
-        nb.add(sf, text=app.t(key))
-        pages.append(sf)
-    raw = RefModTab(pages[1].inner, app)
-    raw.pack(fill="both", expand=True)
-
-    def built(path, lines):
-        raw.log.delete("1.0", "end")
-        raw.log.insert("end", "\n".join(lines))
-        raw._built(path.stem)
-    char = CharacterTab(pages[0].inner, app, built)
-    char.pack(fill="both", expand=True)
-    return nb
+    tab = RefModTab(parent, app)
+    tab.pack(fill="both", expand=True)
+    return tab
