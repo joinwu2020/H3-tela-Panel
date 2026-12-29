@@ -29,6 +29,8 @@ class QueueTab(ttk.Frame):
         self.q.pack(fill="both", expand=True)
         bar = ttk.Frame(top)
         bar.pack(fill="x", pady=(6, 0))
+        ttk.Button(bar, text="▲ " + self.t("up"), command=lambda: self.move_sel(-1)).pack(side="left")
+        ttk.Button(bar, text="▼ " + self.t("down"), command=lambda: self.move_sel(1)).pack(side="left", padx=6)
         ttk.Button(bar, text=self.t("cancel_sel"), command=self.cancel_sel).pack(side="left")
         ttk.Button(bar, text=self.t("cancel_all"), command=app.queue.cancel_all).pack(side="left", padx=6)
         ttk.Button(bar, text=self.t("release_vram"), command=self.release).pack(side="left", padx=6)
@@ -148,6 +150,13 @@ class QueueTab(ttk.Frame):
         self.app.queue.release()
         self.app.status(self.t("released"))
         self.render_engine()
+
+    def move_sel(self, step):
+        """Reorder the selected waiting jobs; the selection stays, so the button can be pressed repeatedly."""
+        sel = self.q.selection()
+        if sel and self.app.queue.move(sel, step):
+            self.render_queue()
+            self.q.see(sel[0] if step < 0 else sel[-1])
 
     def cancel_sel(self):
         for iid in self.q.selection():

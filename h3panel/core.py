@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261229.2"
+PANEL_VERSION = "20261230"
 import hashlib
 import json
 import os
@@ -658,6 +658,8 @@ MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
     {"key": "keyframe_until", "type": "float", "default": 0.9, "min": 0, "max": 1},
 ]}
 MODES["ref"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "refmod", "optional": True})
+MODES["img"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "refmod", "optional": True})
+MODES["img"]["fields"].insert(2, {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1})
 MODES["ref"]["fields"].insert(2, {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1})
 
 # tela ≥ 0.5.19: chained 2D / 3D upscale after generation (generator is deloaded first)
@@ -1317,8 +1319,14 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         req["audio"] = audio
     elif spec.get("image"):
         req.update(size=image_size(v["ratio"], float(v["mp"])), frames=1, audio="none")
+        if v.get("canvas_pic"):                                # sharpen a cut-out in place, framing locked (sheet details)
+            req["canvas"] = A(v["canvas_pic"])
+            req["options"] = [*req.get("options", []), f"denoise={float(v.get('canvas_denoise') or 0.4):g}"]
         if v.get("pics"):
             req["refs"] = [A(p) for p in v["pics"]]
+        rms = refmod_specs(v.get("refmods") or [], v.get("refmod_strength", 1.0), s)
+        if rms:
+            req["refmods"] = rms
     else:
         frames = frames_for(float(v.get("seconds") or 5))
         req["frames"] = frames
@@ -2313,6 +2321,18 @@ class Queue:
             self.cond.notify()
         self.on_event("queued", job)
         return job["id"]
+
+    def move(self, ids, step: int) -> bool:
+        """Move waiting jobs one place up (-1) or down (+1), keeping a multi-selection together. The running job stays."""
+        ids, moved = set(ids), False
+        with self.cond:
+            q = self.jobs
+            for i in (range(1, len(q)) if step < 0 else range(len(q) - 2, -1, -1)):
+                k = i + (-1 if step < 0 else 1)
+                if q[i]["id"] in ids and q[k]["id"] not in ids:
+                    q[i], q[k] = q[k], q[i]
+                    moved = True
+        return moved
 
     def cancel(self, jid: str) -> None:
         with self.cond:

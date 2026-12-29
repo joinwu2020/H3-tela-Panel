@@ -15,6 +15,7 @@ import numpy as np
 from PIL import Image, ImageOps
 
 from . import core
+from .region_pick import cut_out
 from .refmod_view import Gallery  # noqa: F401 - used by the image tabs
 
 # kind = "<category>|<5 or 7>|<side or top>": one large view plus 4 or 6 small ones, every panel with the same proportions.
@@ -43,6 +44,7 @@ COUNTS = (7, 5)
 SHAPES = {"wide": 16 / 9, "square": 1.0, "tall": 9 / 16}       # proportions of one panel
 AUTO = {"dino2": "wide", "dino4": "wide", "suit": "person", "mech": "person", "vehicle": "wide", "weapon": "wide", "scene": "wide", "ring": "wide"}
 PLACES = ("scene", "ring")
+LIVING = ("beast", "bird", "dino2", "dino4")
 _STUDIO = "Only the backdrop is light grey, a seamless studio backdrop with soft even light; the subject keeps its full colours. "
 VIEW = {"head_front": "head and shoulders, front view", "head_34": "head and shoulders, three-quarter view", "head_side": "head and shoulders, strict side profile facing left",
         "portrait": "large portrait from the chest up, front view, calm expression", "face_smile": "head and shoulders from the front, gentle smile",
@@ -119,10 +121,13 @@ _BODY = {
             "away from the body, same scale in the whole-body pictures. ",
     "mech": "The same robot in every panel with the same head, armour shape, markings, lights, backpack and weapons; parts of one side "
             "stay on the correct side. Neutral pose, arms slightly away from the body, same scale in the waist-up pictures. ",
-    "beast": "Natural anatomy of a four-legged animal with four legs and one tail. The same animal in every panel with the same coat "
-             "colour, markings, eye colour and collar; markings stay on the correct side of the body. ",
-    "bird": "Natural anatomy of a bird with two wings, two legs, a beak and tail feathers. The same bird in every panel with the same "
-            "colours and markings. ",
+    "beast": "Natural anatomy of a four-legged animal with four legs and one tail. The same animal in every panel with the same head shape, "
+             "muzzle length, ear size, eye colour, body build and fur length. The coat is the coat of this very animal over the whole "
+             "body, including the parts the reference does not show: a plain single-coloured coat stays plain and single-coloured from "
+             "head to tail, a patterned coat keeps its own pattern on the correct side. It wears only what it wears in the reference. ",
+    "bird": "Natural anatomy of a bird with two wings, two legs, a beak and tail feathers. The same bird in every panel with the same head "
+            "and beak shape, eye colour and build. The plumage is that of this very bird over the whole body: plain feathers stay plain, "
+            "patterned feathers keep their own pattern. ",
     "dino2": "The dinosaur stands on two strong hind legs only, the two small arms are held free in front of the chest, body level, "
              "long tail held straight behind as a counterweight. ",
     "dino4": "The dinosaur stands on four sturdy pillar-like legs, all four feet on the floor, long tail behind the body. ",
@@ -262,7 +267,7 @@ def usable(rec: dict) -> str:
     if rec.get("status") != "done" or not Path(rec.get("out") or "").is_file():
         return ""
     kind = layout_of(v.get("prompt", ""))
-    return kind if kind and (cat(kind) in SUBJECT or not v.get("pics")) else ""
+    return kind if kind and (cat(kind) in SUBJECT or not (v.get("pics") or v.get("refmods"))) else ""
 
 
 def _line(gray: np.ndarray, pos: float, span: float) -> int:
@@ -416,16 +421,16 @@ def views(rec: dict) -> list[Path]:
     kind, out = usable(rec), folder(rec)
     files = [out / f"{n}.png" for n in names(kind)]
     st = state(rec)
-    stale = st.get("cut") != CUT and not st.get("built") and not st.get("off") and not (out / "_old").is_dir()
+    stale = st.get("cut") != CUT and not st.get("built") and not st.get("off") and not st.get("extra") and not (out / "_old").is_dir()
     if stale or not all(f.is_file() for f in files):           # sheets cut by an older version are cut again, unless adjusted
         cut(rec["out"], kind, out, order_of(rec["values"]["prompt"]))
         set_state(rec, cut=CUT)
-    return files
+    return files + [f for f in (out / f"{x}.png" for x in st.get("extra") or []) if f.is_file()]
 
 
 def chosen(rec: dict) -> list[Path]:
     off = state(rec).get("off") or []
-    return [out for out in (folder(rec) / f"{n}.png" for n in names(usable(rec))) if out.stem not in off]
+    return [f for f in views(rec) if f.stem not in off]
 
 
 def backup(rec: dict, view: str) -> Path:
@@ -485,40 +490,77 @@ def single(rec: dict, view: str) -> tuple[str, list[str], str]:
     return text.strip(), pics, shape
 
 
+# ---- a part of a picture chosen with the rectangle
+DETAIL = ("obj_detail", "sc_detail", "door_handle", "wpn_grip", "suit_belt", "dino_feet")      # views that show a detail anyway
+
+
+def view_label(t: Callable[..., str], view: str) -> str:
+    return t("sv_part", n=view[5:]) if view.startswith("part_") else t("sv_" + view)
+
+
 def region(rec: dict, src: str, box: tuple) -> str:
-    """The chosen part of a picture at full resolution, as a file beside the views."""
+    """The chosen part of a picture, pixel for pixel, as a file beside the views."""
     with Image.open(src) as im:
-        im = ImageOps.exif_transpose(im).convert("RGB")
-        a, b, c, d = box
-        im = im.crop((round(a * im.width), round(b * im.height), round(c * im.width), round(d * im.height)))
+        im = cut_out(ImageOps.exif_transpose(im).convert("RGB"), box)
     out = folder(rec) / "_part" / f"{Path(src).stem}_{int(time.time() * 1000)}.png"
     out.parent.mkdir(parents=True, exist_ok=True)
     im.save(out)
     return str(out)
 
 
-def close_up(rec: dict, part: str, src: str) -> tuple[str, list[str], str]:
-    """(prompt, references, ratio) to draw the chosen part large; the whole picture is there for its context."""
-    kind = usable(rec)
-    look, sentence, drawn = STYLES[style_of(rec["values"]["prompt"])]
-    what, paint = SUBJECT.get(cat(kind), "character"), colours_of(rec["values"]["prompt"])
+def add_part(rec: dict, src: str) -> str:
+    """One more view next to the ones of the template; returns its name."""
+    views(rec)
+    extra = state(rec).get("extra") or []
+    name = f"part_{max([int(x[5:]) for x in extra] or [0]) + 1}"
+    with Image.open(src) as im:
+        im.convert("RGB").save(folder(rec) / f"{name}.png")
+    set_state(rec, extra=[*extra, name], built="")
+    return name
+
+
+def drop_part(rec: dict, name: str) -> None:
+    st = state(rec)
+    set_state(rec, extra=[x for x in st.get("extra") or [] if x != name], off=[x for x in st.get("off") or [] if x != name], built="")
+    (folder(rec) / f"{name}.png").unlink(missing_ok=True)
+    backup(rec, name).unlink(missing_ok=True)
+
+
+def sharpen_job(rec: dict, part: str) -> dict:
+    """Form values that redraw a cut-out in place: the enlarged cut-out is the canvas and is only partly re-noised, so the framing
+    cannot move (a cut-out used as reference picture made the model choose its own framing)."""
     with Image.open(part) as im:
-        r = min(2.0, max(0.5, im.width / im.height))
-    text = (f"Close-up of exactly the part shown in <Picture 1>. It belongs to the {what} in <Picture 2>. The same part, same framing and "
-            "same angle as <Picture 1>, it fills the whole picture, with crisp fine detail; shapes, colours, material and markings follow "
-            "the references exactly. " + (f"Main colours: {paint}. " if paint else "") + (f"Drawn as {look}. " if look else "")
+        im = im.convert("RGB")
+        k = max((1e6 / (im.width * im.height)) ** 0.5, min(4.0, (4e6 / (im.width * im.height)) ** 0.5))
+        w, h = (max(256, round(x * k / 32) * 32) for x in im.size)
+        big = Path(part).with_name(Path(part).stem + "_canvas.png")
+        im.resize((w, h), Image.LANCZOS).save(big, compress_level=1)
+    look, sentence, _ = STYLES[style_of(rec["values"]["prompt"])]
+    text = ("The same picture in high resolution with unchanged framing, position, shapes and colours: crisp edges, clean surfaces and "
+            "fine natural detail. " + (f"Drawn as {look}. " if look else "")
             + sentence.replace(", identical in every panel", "").replace(" in every panel", ""))
-    return text.strip(), [part, src], f"{r:.2f}:1"
+    return {"prompt": text.strip(), "pics": [], "refmods": [], "ratio": f"{w}x{h}", "canvas_pic": str(big), "canvas_denoise": 0.35 if k <= 2 else 0.45}
 
 
-def tiles(rec: dict, label: Callable[[str], str]) -> list[dict]:
+def same_picture(a: str, b: str) -> bool:
+    """Whether a redrawn part still shows the chosen part (same layout of light and dark)."""
+    v = []
+    for p in (a, b):
+        with Image.open(p) as im:
+            x = np.asarray(im.convert("L").resize((24, 24), Image.BOX), dtype=np.float32)
+        v.append(x - x.mean())
+    n = float(np.sqrt((v[0] ** 2).sum() * (v[1] ** 2).sum()))
+    return n < 24 * 24 * 4 or float((v[0] * v[1]).sum()) / n > 0.8            # nearly flat pictures cannot be compared
+
+
+def tiles(rec: dict, label: Callable[..., str]) -> list[dict]:
     """Gallery items of a finished sheet."""
     items, off = [], state(rec).get("off") or []
     for f in views(rec):
         with Image.open(f) as im:
             im = im.convert("RGB")
             im.thumbnail((560, 560), Image.LANCZOS)
-        items.append({"caption": label("sv_" + f.stem), "frames": [im], "path": str(f), "view": f.stem, "off": f.stem in off})
+        items.append({"caption": view_label(label, f.stem), "frames": [im], "path": str(f), "view": f.stem, "off": f.stem in off})
     return items
 
 

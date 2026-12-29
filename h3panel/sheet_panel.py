@@ -204,9 +204,9 @@ class SheetPanel(ttk.Frame):
     def _colours(self, pics: list, desc: str) -> str:
         """The 配色 field, else read from the reference pictures, else (robots and suits only) a hint against bare grey metal."""
         text = self.paint.get().strip()
-        if text or pics:
-            return text or colours.of(pics)
         kind = sheets.cat(self._kind())
+        if text or pics:                                       # fur, feathers, skin and places: the picture itself says it best
+            return text or ("" if kind in sheets.LIVING or kind in sheets.PLACES else colours.of(pics))
         named = re.search(r"[紅红赤橙黃黄金綠绿青藍蓝紫粉白黑灰銀银銅铜褐棕]|red|gold|blue|green|white|black|grey|gray|silver|yellow|orange|"
                           r"purple|pink|brown", desc, re.I)
         return "two or three vivid contrasting paint colours" if kind in ("mech", "suit") and not named else ""
@@ -271,7 +271,7 @@ class SheetPanel(ttk.Frame):
                      paint=self._colours(pics, desc) or "-")
 
     def _queue(self, kind, name, desc, pics) -> bool:
-        return self._submit({**self.form.values(), "prompt": sheets.build(kind, desc, len(pics), self._style(), self._colours(pics, desc)), "pics": pics,
+        return self._submit({**self.form.values(), "refmods": [], "prompt": sheets.build(kind, desc, len(pics), self._style(), self._colours(pics, desc)), "pics": pics,
                              "ratio": self._ratio(), "mp": self.mp.get(), "count": 1, "upscaler": "off",
                              "sheet_name": name})
 
@@ -351,7 +351,11 @@ class SheetPanel(ttk.Frame):
         if not self.h3:
             return
         m = tk.Menu(self, tearoff=0)
-        m.add_command(label=self.t("sv_redo"), command=lambda: self.redo(it["view"]))
+        part = it["view"].startswith("part_")
+        if part:
+            m.add_command(label=self.t("sv_part_drop"), command=lambda: (sheets.drop_part(self.rec, it["view"]), self.show(self.rec)))
+        else:
+            m.add_command(label=self.t("sv_redo"), command=lambda: self.redo(it["view"]))
         m.add_command(label=self.t("sv_region"), command=lambda: self.pick_region(it["view"]))
         if sheets.cat(sheets.usable(self.rec)) in sheets.SUBJECT:
             m.add_command(label=self.t("sv_replace"), command=lambda: self.replace(it["view"]))
@@ -367,27 +371,34 @@ class SheetPanel(ttk.Frame):
         """Draw one view again; the other views of the same sheet are the references."""
         rec = self.rec
         prompt, pics, ratio = sheets.single(rec, view)
-        if self._submit({**self.form.values(), "prompt": prompt, "pics": pics, "ratio": ratio, "mp": "4", "count": 1,
+        if self._submit({**self.form.values(), "refmods": [], "prompt": prompt, "pics": pics, "ratio": ratio, "mp": "4", "count": 1,
                          "seed": -1, "upscaler": "off", "view_of": [rec["out"], view]}):
             self.say("sv_redo_q", name=self.t("sv_" + view))
 
     def pick_region(self, view: str):
-        """Choose which part this view shows, on any other view of the sheet or on the user's own pictures."""
+        """Rectangle on the picture that was clicked. The part becomes an extra view, or fills the detail view of the template."""
         from .region_pick import RegionPicker
         rec = self.rec
-        src = [(self.t("sv_" + f.stem), str(f)) for f in sheets.views(rec) if f.stem != view]
+        files = sheets.views(rec)
+        label = lambda v: sheets.view_label(self.t, v)         # noqa: E731
+        src = [(label(f.stem), str(f)) for f in files]
         src += [(Path(p).name, p) for p in rec["values"].get("pics") or [] if Path(p).is_file()]
+        detail = view in sheets.DETAIL or view.startswith("part_")          # these show a part of the large view
+        targets = [(self.t("rp_new"), "")] + [(self.t("rp_into", name=label(f.stem)), f.stem) for f in files]
 
-        def done(path, box, redraw):
+        def done(path, box, redraw, target):
             part = sheets.region(rec, path, box)
-            if not redraw:
-                sheets.put(rec, view, part)
-                return self.show(rec)
-            prompt, pics, ratio = sheets.close_up(rec, part, path)
-            if self._submit({**self.form.values(), "prompt": prompt, "pics": pics, "ratio": ratio, "mp": "4", "count": 1,
-                             "seed": -1, "upscaler": "off", "view_of": [rec["out"], view]}):
-                self.say("sv_redo_q", name=self.t("sv_" + view))
-        return RegionPicker(self, self.t, self.t("rp_title", name=self.t("sv_" + view)), src, done)
+            if target:
+                sheets.put(rec, target, part)
+            else:
+                target = sheets.add_part(rec, part)
+            self.show(rec)                                     # the exact cut-out is there at once
+            self.say("sv_part_ok", GREEN, name=label(target))
+            if redraw and self._submit({**self.form.values(), "mp": "4", "count": 1, "seed": -1, "upscaler": "off",
+                                        **sheets.sharpen_job(rec, part), "view_of": [rec["out"], target], "same_as": part}):
+                self.say("sv_redo_q", name=label(target))
+        return RegionPicker(self, self.t, self.t("rp_title", name=label(view)), src, done,
+                            start=0 if detail else [f.stem for f in files].index(view), targets=targets, target=view if detail else "")
 
     def replace(self, view: str, path: str = "") -> None:
         path = path or filedialog.askopenfilename(filetypes=[("PNG / JPG / WebP", "*.png *.jpg *.jpeg *.webp")])
@@ -404,8 +415,14 @@ class SheetPanel(ttk.Frame):
             rec = next((r for r in self.app.queue.history if r["out"] == out), None)
             if job.get("status") != "done" or not rec:
                 return self.say("oc_fail", RED, err=str(job.get("error") or job.get("status"))[:300])
-            sheets.put(rec, view, job["out"], drawn=True)
-            self.say("sv_redo_ok", GREEN, name=self.t("sv_" + view))
+            name = sheets.view_label(self.t, view)
+            if v.get("same_as"):                               # a sharpened part must still show what was framed
+                if not Path(v["same_as"]).is_file() or not sheets.same_picture(v["same_as"], job["out"]):
+                    return self.say("sv_part_kept", RED, name=name)
+                if view.startswith("part_") and view not in (sheets.state(rec).get("extra") or []):
+                    return None                                # removed in the meantime
+            sheets.put(rec, view, job["out"], drawn=not v.get("same_as"))
+            self.say("sv_redo_ok", GREEN, name=name)
             if self.rec and self.rec["out"] == out:
                 self.show(rec)
         elif sheets.usable(job):

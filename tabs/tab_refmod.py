@@ -197,7 +197,7 @@ class RefModTab(ttk.Frame):
             out, ff = [], core._ff_tool("ffmpeg", s)
             for i, p in enumerate(files, 1):
                 view = Path(p).parent.parent in (core.TEMP / "views", core.DATA / "sheets")
-                it = {"caption": f"{i}. " + (self.t("sv_" + Path(p).stem) if view else Path(p).name), "path": p, "frames": []}
+                it = {"caption": f"{i}. " + (sheets.view_label(self.t, Path(p).stem) if view else Path(p).name), "path": p, "frames": []}
                 if Path(p).suffix.lower() in core.EXT["audio"]:
                     it["text"] = "♪ " + self.t("rm_audio")
                 else:

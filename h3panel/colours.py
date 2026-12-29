@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
-"""Names of the main colours of the subject in a reference picture (backdrop left out)."""
+"""Names of the main colours of the subject in a reference picture (plain backdrop left out). Photos with a real background give nothing:
+a wrong list repaints the subject (a white cat on a dark floor came out as a brown tabby)."""
 from __future__ import annotations
 
 import colorsys
@@ -56,6 +57,9 @@ def main_colours(path: str, count: int = 4) -> list[str]:
     if keep.all():                                             # opaque: drop what looks like the picture's border
         edge = np.concatenate([px[: max(2, h // 12)].reshape(-1, 3), px[:, : max(2, w // 12)].reshape(-1, 3),
                                px[:, -max(2, w // 12):].reshape(-1, 3)])
+        near = np.abs(edge - np.median(edge, axis=0)).max(1) < 40
+        if near.mean() < 0.8:
+            return []                                          # a room, a street…: floor and furniture are not the subject
         q, n = np.unique((edge // 24).astype(int), axis=0, return_counts=True)
         for c in q[n > 0.06 * len(edge)]:
             keep &= np.abs(px - (c * 24 + 12)).max(2) > 26
