@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261230.3"
+PANEL_VERSION = "20261230.5"
 import hashlib
 import json
 import os
@@ -780,8 +780,7 @@ MODES["mv"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
     {"key": "scene_note", "type": "text", "default": ""},
     dict(_REF["refmods"]), dict(_REF["refmod_strength"]),
     {"key": "singer_type", "type": "combo", "options": ["person", "animal"], "default": "person"},
-    {"key": "seg_max", "type": "combo", "options": ["5.9", "10.8", "15.8", "20.7"], "default": "15.8"},
-    dict(_REF["window"], default="141"), dict(_REF["ratio"], options=VIDEO_RATIOS, default="9:16"), dict(_REF["side"], default="544"),
+    dict(_REF["window"], options=["124", "141", "294", "362"], default="141"), dict(_REF["ratio"], options=VIDEO_RATIOS, default="9:16"), dict(_REF["side"], default="544"),
     dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
     dict(_REF["pic_size"]),
 ]}

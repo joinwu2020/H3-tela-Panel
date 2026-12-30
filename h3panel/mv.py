@@ -1,8 +1,9 @@
 # -*- coding: utf-8 -*-
-"""Music video: cut a song into segments, write the H3 prompt of each one, join the clips back onto the song.
+"""Music video: the whole song in one windowed tela run (--window-frames N --window-overlap 22 --window-blend warmup:4:5).
 
-No drawing here (see mv_panel.py). Every time is counted in video frames (24 fps): a clip is rendered a little longer than
-its part of the song (tela needs 17k+5 frames) and cut back to the exact frame when joining, so nothing drifts.
+The song is laid out in tela's own equal windows; every window gets its own part of the prompt (shot, action, where the voice
+pauses) and tela blends the windows into each other. Nothing is joined afterwards: ffmpeg only puts the full song back
+under the finished picture. Times are video frames at 24 fps. No drawing here (see mv_panel.py).
 """
 from __future__ import annotations
 
@@ -15,7 +16,6 @@ from . import core
 FPS = core.FPS
 HOP = 0.02                                                   # seconds per loudness value
 SHOTS = ["close", "mid", "full", "dance", "scene"]           # close / mid / full sing; dance = no singing; scene = empty
-SEG_MAX = {"5.9": 141, "10.8": 260, "15.8": 379, "20.7": 498}  # 1-4 windows of 141 frames without waste
 
 
 # ---------------------------------------------------------------- listening to the song
@@ -91,72 +91,55 @@ def lyrics(path: str) -> list[tuple[float, str]]:
     return sorted(out)
 
 
-# ---------------------------------------------------------------- cutting
-def cuts(total: int, env: list[float], quiet: list, lines: list, longest: int) -> list[int]:
-    """Start frames of the segments: in the pauses of the voice, else at a lyric line, else at the quietest moment."""
-    end, hi = total / FPS, longest / FPS
-    lo = hi * 0.4
-    at = lambda a, b: max((a + b) / 2, b - 0.35)  # noqa: E731   shortly before the voice comes back
-    # long instrumental parts become segments of their own
-    hard = sorted({t for a, b in quiet if b - a >= 5 for t in (a + 0.2, b - 0.35) if 2 < t < end - 2})
-    blocks = list(zip([0.0, *hard], [*hard, end]))
-    out = []
-    for t, stop in blocks:
-        out.append(t)
-        while stop - t > hi:
-            a, b = t + lo, t + min(hi, stop - t - min(3.0, lo))
-            cand = [(min(y - x, 1.5) * 10 + (at(x, y) - t) / hi * 9, at(x, y)) for x, y in quiet if a <= at(x, y) <= b]
-            cand += [(3 + (x - 0.1 - t) / hi * 9, x - 0.1) for x, _ in lines if a <= x - 0.1 <= b]
-            if not cand:
-                i, j = int(a / HOP), max(int(a / HOP) + 1, int(b / HOP))
-                part = env[i:j] or [0]
-                cand = [(0, (i + part.index(min(part))) * HOP)]
-            t = max(cand)[1]
-            out.append(t)
-    return sorted({round(t * FPS) for t in out})
-
-
-def new_segment(start: int, shot: str = "mid") -> dict:
-    return {"start": int(start), "shot": shot, "act": "", "prompt": "", "on": True, "out": "", "seed": 0,
-            "r_start": -1, "r_frames": 0}
-
-
-def span(m: dict, i: int) -> tuple[int, int]:
-    segs = m["segs"]
-    return segs[i]["start"], segs[i + 1]["start"] if i + 1 < len(segs) else m["total"]
-
-
+# ---------------------------------------------------------------- the windows
 def grid(frames: int) -> int:
     return next((n for n in core.VALID_FRAMES if n >= frames), core.VALID_FRAMES[-1])
 
 
-def ready(m: dict, i: int) -> bool:
-    """The rendered clip still covers this segment (the cut points may have been moved since)."""
-    g, (a, b) = m["segs"][i], span(m, i)
-    return bool(g["out"]) and g["r_start"] == a and b - a <= g["r_frames"] and Path(g["out"]).is_file()
+def windows(frames: int, win) -> list[tuple[int, int]]:
+    """Frame ranges tela renders for --window-frames win --window-overlap 22."""
+    w = int(win) if str(win).isdigit() else 0
+    if not w or frames <= w:
+        return [(0, frames)]
+    starts = list(range(0, frames - w, (w - 22) // 17 * 17))
+    return [(a, a + w) for a in [*starts, frames - w]]
 
 
-def analyse(song: str, voice: str, lyric: str, longest: int, s) -> dict:
+def repeats(rows: list, n: int) -> bool:
+    """tela moves the last window back to the end of the song: when it mostly covers the one before, both need the same action."""
+    return n > 0 and rows[n - 1]["b"] - rows[n]["a"] > (rows[n]["b"] - rows[n]["a"]) / 2
+
+
+def lay_out(m: dict, win) -> None:
+    """One row per window. After a change of the window length every row takes over what was set for that time of the song."""
+    old, kept = m.get("rows") or [], m.setdefault("kept", {})
+    if old:
+        kept[m["win"]] = old
+    m["rows"], m["win"] = [], str(win)
+    if str(win) in kept:                                       # back to a length used before: exactly as it was left
+        m["rows"] = kept.pop(str(win))
+        return
+    for a, b in windows(grid(m["total"]), win):
+        silent = sum(max(0, min(y, b / FPS) - max(x, a / FPS)) for x, y in m["rests"]) > 0.85 * (min(b, m["total"]) - a) / FPS
+        row = {"a": a, "b": b, "shot": "dance" if silent else "mid", "act": "", "prompt": ""}
+        shared = lambda r: min(b, r["b"]) - max(a, r["a"])  # noqa: E731
+        near = max(old, key=shared, default=None)
+        if near:
+            told = [r for r in old if r["act"] and shared(r) >= min(b - a, r["b"] - r["a"]) / 2]
+            row.update(shot=near["shot"], act=max(told, key=shared)["act"] if told else "")
+        m["rows"].append(row)
+
+
+def analyse(song: str, voice: str, lyric: str, win, s) -> dict:
     dur = core.probe_video(song, s)["duration"]
     if dur < 2:
         raise core.JobError("err_mv_audio")
-    total = int(dur * FPS)
     env = loudness(voice or song, s)
-    quiet, lines = rests(env), lyrics(lyric)
-    m = {"total": total, "rests": quiet, "lines": lines, "segs": []}
+    m = {"total": int(dur * FPS), "rests": rests(env), "lines": lyrics(lyric), "rows": [], "film": {}}
     step = max(1, len(env) // 900)
     m["wave"] = [round(max(env[i:i + step]), 3) for i in range(0, len(env), step)]
     m["wave_dt"] = step * HOP
-    sing = 0
-    for a in cuts(total, env, quiet, lines, longest):
-        m["segs"].append(new_segment(a))
-    for i, g in enumerate(m["segs"]):
-        a, b = span(m, i)
-        if sum(max(0, min(y, b / FPS) - max(x, a / FPS)) for x, y in quiet) > 0.85 * (b - a) / FPS:
-            g["shot"] = "dance"
-        else:
-            g["shot"] = ("mid", "close")[sing % 2]
-            sing += 1
+    lay_out(m, win)
     return m
 
 
@@ -187,17 +170,10 @@ ACTIONS = {
     "scene": ["Light sweeps slowly across the room and reflections drift over the surfaces.",
               "Thin haze moves through the light and small details glint in time with the music."],
 }
-CAMERA = ["The camera pushes in slowly and smoothly.", "The camera drifts slowly to the left.",
-          "The camera holds steady with a slight handheld breathing motion.", "The camera drifts slowly to the right."]
-
-
-def windows(frames: int, win) -> list[tuple[int, int]]:
-    """Frame ranges tela renders for --window-frames win --window-overlap 22."""
-    w = int(win) if str(win).isdigit() else 0
-    if not w or frames <= w:
-        return [(0, frames)]
-    starts = list(range(0, frames - w, (w - 22) // 17 * 17))
-    return [(a, a + w) for a in [*starts, frames - w]]
+CAMERA = ["The camera pushes in slowly and slightly.", "The camera holds steady with a slight handheld breathing motion.",
+          "The camera eases back slowly to the wider framing.", "The camera drifts slowly to one side."]
+MOVE = {"close": "a medium close-up of the face and upper body", "mid": "a medium shot from the front",
+        "full": "a full-body view", "dance": "a full-body view"}
 
 
 def _pauses(quiet: list, a: float, b: float) -> str:
@@ -229,65 +205,73 @@ def _dot(text: str) -> str:
     return text + ("" if not text or text[-1] in ".!?。！？" else ".")
 
 
-def prompt(m: dict, i: int, v: dict) -> str:
-    """Six-section Ref2VA prompt, one beat per tela window. v = the values of the tab."""
-    g = m["segs"][i]
-    if g["prompt"].strip():
-        return g["prompt"].strip()
-    a, b = span(m, i)
-    shot, words = g["shot"], WORDS.get(v.get("singer_type"), WORDS["person"])
+def _act(m: dict, v: dict, n: int) -> str:
+    """What happens in window n: the user's words, else two of the stock moves."""
+    row = m["rows"][n]
+    if row["act"].strip():
+        return row["act"].strip()
+    if repeats(m["rows"], n):
+        if m["rows"][n - 1]["shot"] == row["shot"]:
+            return _act(m, v, n - 1)
+    animal, stock = v.get("singer_type") == "animal", ACTIONS[row["shot"]]
+    text = stock[n % len(stock)]
+    if row["shot"] != "scene":
+        text += f"; next {'it' if animal else 'the singer'} {stock[(n + 1) % len(stock)]}"
+    return text.format(**WORDS["animal" if animal else "person"])
+
+
+def beat(m: dict, n: int, v: dict) -> str:
+    """The six-section prompt of window n."""
+    row, last = m["rows"][n], n == len(m["rows"]) - 1
+    if row["prompt"].strip():
+        return row["prompt"].strip()
+    shot, words = row["shot"], WORDS.get(v.get("singer_type"), WORDS["person"])
+    before = m["rows"][n - 1]["shot"] if n else ""
     pics, empty = v.get("pics") or [], shot == "scene"
     sing = shot in ("close", "mid", "full")
-    ranges = windows(grid(b - a), v.get("window"))
-    own = [x.strip() for x in g["act"].split("||") if x.strip()]
-    look = _dot(v.get("prompt"))
     who = "<Subject 1>: " + ("The singer in <Picture 1>, follow the reference picture exactly." if pics else "The singer.")
-    who += (" " + _dot(v.get("singer_note"))) if v.get("singer_note") else ""
-    k = 1 if empty else 2
-    where = "<Scene 1>: " + (f"The location in <Picture {k}>, follow the reference picture exactly." if len(pics) > 1
+    note = v.get("singer_note") or ("It stands upright on its hind legs and performs like a pop singer."
+                                    if v.get("singer_type") == "animal" else "")
+    who += (" " + _dot(note)) if note else ""
+    where = "<Scene 1>: " + ("The location in <Picture 2>, follow the reference picture exactly." if len(pics) > 1
                              else "" if v.get("scene_note") else "A concert stage with warm backlight and thin haze.")
     where = (where + " " + _dot(v.get("scene_note"))).replace(":  ", ": ").rstrip()
-    beats = []
-    for n, (x, y) in enumerate(ranges):
-        first, last = n == 0, n == len(ranges) - 1
-        act = own[min(n, len(own) - 1)] if own else ACTIONS[shot][(i + n) % len(ACTIONS[shot])].format(**words)
-        d = [FRAMING[shot]]
-        if empty:
-            d.append(_dot(act))
-        else:
-            if not first:
-                d.append(f"<Subject 1> continues from the same spot, both {words['hands']} in front of the chest.")
-            if sing:
-                d.append("<Subject 1> sings to the camera, jaw and lips following every syllable of <Audio 1>, wide on the "
-                         "loud notes and small on the soft ones.")
-                d.append(_pauses(m["rests"], (a + x) / FPS, (a + y) / FPS))
-            if re.search(r"<Subject 1>", act):
-                d.append(_dot(act))
-            else:
-                d.append(("While singing, " if sing else "") + "<Subject 1> " + _dot(act))
-        d += [look, CAMERA[i % len(CAMERA)]]
-        if not last and not empty:
-            d.append(f"The movement ends with both {words['hands']} back in front of the chest.")
-        verb = "sings <Audio 1>" if sing else "dances to <Audio 1>"
-        text = ["subject_definitions:"] + ([] if empty else [who]) + [where, "", "summary:"]
-        text.append("[reference generation] " + (f"<Scene 1> with moving light, in time with <Audio 1>." if empty else
-                    f"<Subject 1> {verb} in <Scene 1>" + ("." if first else ", continuing the same performance.")) + " No subtitles.")
-        text += ["", "retention_analysis:"]
-        if not empty:
-            text.append("<Subject 1> (throughout [Shot 1]): " + ("fully_preserved from <Picture 1>" if pics else "fully_preserved")
-                        + "; one single performer in frame.")
-        text.append("<Scene 1> (throughout [Shot 1]): " + (f"fully_preserved from <Picture {k}>." if len(pics) > 1 else "consistent throughout."))
-        text.append("<Audio 1>: fully_copy" + (", the lead vocal sung by <Subject 1>." if sing else "."))
-        text += ["", "detailed_description:", "[Shot 1] " + " ".join(x for x in d if x), "", "overall_soundscape:",
-                 "The singing voice of <Audio 1>, coming from <Subject 1>." if sing else "The music of <Audio 1>.",
-                 "", "non_diegetic_music:", "N/A"]
-        beats.append("\n".join(text))
-    return "\n||\n".join(beats)
+    d = [FRAMING[shot]]
+    if n and before != shot and not empty:
+        d = [f"The camera glides smoothly into {MOVE[shot]}, the whole face of <Subject 1> clearly visible."]
+    act = _act(m, v, n)
+    if empty:
+        d.append(_dot(act))
+    else:
+        if n:
+            d.append(f"<Subject 1> continues from the same spot, both {words['hands']} in front of the chest.")
+        if sing:
+            d.append("<Subject 1> sings to the camera, jaw and lips following every syllable of <Audio 1>, wide on the "
+                     "loud notes and small on the soft ones.")
+            d.append(_pauses(m["rests"], row["a"] / FPS, row["b"] / FPS))
+        d.append(_dot(act) if "<Subject 1>" in act else ("While singing, " if sing else "") + "<Subject 1> " + _dot(act))
+    d += [_dot(v.get("prompt")), CAMERA[n // 2 % len(CAMERA)]]
+    if not last and not empty:
+        d.append(f"The movement ends with both {words['hands']} back in front of the chest.")
+    verb = "sings <Audio 1>" if sing else "dances to <Audio 1>"
+    text = ["subject_definitions:"] + ([] if empty else [who]) + [where, "", "summary:"]
+    text.append("[reference generation] " + ("<Scene 1> with moving light, in time with <Audio 1>." if empty else
+                f"<Subject 1> {verb} in <Scene 1>" + (", continuing the same performance." if n else ".")) + " No subtitles.")
+    text += ["", "retention_analysis:"]
+    if not empty:
+        text.append("<Subject 1> (throughout [Shot 1]): " + ("fully_preserved from <Picture 1>" if pics else "fully_preserved")
+                    + "; one single performer in frame.")
+    text.append("<Scene 1> (throughout [Shot 1]): " + ("fully_preserved from <Picture 2>." if len(pics) > 1 else "consistent throughout."))
+    text.append("<Audio 1>: fully_copy" + (", the lead vocal sung by <Subject 1>." if sing else "."))
+    text += ["", "detailed_description:", "[Shot 1] " + " ".join(z for z in d if z), "", "overall_soundscape:",
+             "The singing voice of <Audio 1>, coming from <Subject 1>." if sing else "The music of <Audio 1>.",
+             "", "non_diegetic_music:", "N/A"]
+    return "\n".join(text)
 
 
-# ---------------------------------------------------------------- rendering and joining
+# ---------------------------------------------------------------- rendering
 def cut_audio(src: str, start: int, frames: int, dst: Path, s) -> str:
-    """The part of the song that drives one clip, a moment longer than the clip (silence after the end of the song)."""
+    """Frames start … start + frames of the song, a moment longer than the picture (silence after the end of the song)."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     a = start / FPS
     r = _run([ffmpeg(s), "-y", "-v", "error", "-i", src, "-vn", "-af",
@@ -298,48 +282,27 @@ def cut_audio(src: str, start: int, frames: int, dst: Path, s) -> str:
     return str(dst)
 
 
-def job_values(m: dict, i: int, v: dict, folder: Path, s) -> dict:
-    """Values of the multi-ref form for one segment."""
-    a, b = span(m, i)
-    frames, empty = grid(b - a), m["segs"][i]["shot"] == "scene"
-    pics = list(v.get("pics") or [])
-    if empty and len(pics) < 2:
-        raise core.JobError("err_mv_scene")
-    if not empty and not pics and not v.get("refmods"):
+def job_values(m: dict, first: int, last: int, v: dict, folder: Path, s) -> dict:
+    """Values of the multi-ref form for windows first … last as one run (the whole song, or a few windows to try)."""
+    if not v.get("pics") and not v.get("refmods"):
         raise core.JobError("err_mv_singer")
-    wav = cut_audio(v.get("voice") or v["song"], a, frames, folder / f"seg{i + 1:02d}_{a}_{frames}.wav", s)
+    a, b = m["rows"][first]["a"], m["rows"][last]["b"]
+    wav = cut_audio(v.get("voice") or v["song"], a, b - a, folder / f"song_{a}_{b - a}.wav", s)
     out = {**core.default_values("ref"), **{k: v[k] for k in core.default_values("ref") if k in v}}
-    out.update(prompt=prompt(m, i, v), audio_file=wav, audio="forced", video="", seconds=frames / FPS,
-               pics=pics[1:] if empty else pics, refmods=[] if empty else list(v.get("refmods") or []))
+    out.update(prompt="\n||\n".join(beat(m, n, v) for n in range(first, last + 1)), audio_file=wav, audio="forced", video="",
+               seconds=(b - a) / FPS, window=m["win"])
     return out
 
 
-def join(m: dict, song: str, dst: Path, s, black: bool = False) -> None:
-    """All clips, each cut to its exact frames, under the untouched full song."""
-    parts = []
-    for i, g in enumerate(m["segs"]):
-        a, b = span(m, i)
-        parts.append((g["out"] if ready(m, i) else "", b - a))
-    clips = [p for p, _ in parts if p]
-    if not clips or (len(clips) < len(parts) and not black):
-        raise core.JobError("err_mv_missing")
-    sizes = [core.probe_video(p, s) for p in clips]
-    w, h = max(((x["w"], x["h"]) for x in sizes), key=lambda z: z[0] * z[1])
-    w, h = w // 2 * 2, h // 2 * 2
-    cmd, flt, n = [ffmpeg(s), "-y", "-v", "error"], [], 0
-    for k, (p, frames) in enumerate(parts):
-        if p:
-            cmd += ["-i", p]
-            flt.append(f"[{n}:v]fps={FPS},trim=end_frame={frames},setpts=PTS-STARTPTS,scale={w}:{h}:force_original_aspect_ratio="
-                       f"decrease:flags=lanczos,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,setsar=1,format=yuv420p[v{k}]")
-            n += 1
-        else:
-            flt.append(f"color=black:s={w}x{h}:r={FPS},trim=end_frame={frames},setpts=PTS-STARTPTS,setsar=1,format=yuv420p[v{k}]")
-    flt.append("".join(f"[v{k}]" for k in range(len(parts))) + f"concat=n={len(parts)}:v=1:a=0[v]")
-    cmd += ["-i", song, "-filter_complex", ";".join(flt), "-map", "[v]", "-map", f"{n}:a:0", "-c:v", "libx264", "-preset", "medium",
-            "-crf", str(int(s.get("crf") or 16)), "-c:a", "aac", "-b:a", "320k", "-t", f"{m['total'] / FPS:.4f}",
-            "-movflags", "+faststart", str(dst)]
+def ready(m: dict) -> bool:
+    out = (m.get("film") or {}).get("out")
+    return bool(out) and Path(out).is_file()
+
+
+def put_song(m: dict, song: str, dst: Path, s) -> None:
+    """The finished picture, untouched (it may run up to 16 frames past the song), with the full song as its sound."""
     dst.parent.mkdir(parents=True, exist_ok=True)
-    r = _run(cmd)
+    r = _run([ffmpeg(s), "-y", "-v", "error", "-i", m["film"]["out"], "-i", song, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
+              "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", str(dst)])
     if r.returncode or not dst.is_file():
         raise RuntimeError((r.stderr or b"").decode("utf-8", "replace")[-600:] or "ffmpeg")
