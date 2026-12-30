@@ -785,18 +785,18 @@ class App(BaseTk):
             self.status.configure(text="按「資料夾」選擇 output 資料夾" + ("，或直接拖進來" if DND_FILES else ""))
 
     def pick_folder(self):
-        d = filedialog.askdirectory(parent=self, title="選擇 output 資料夾", initialdir=self.folder or None)
+        d = filedialog.askdirectory(parent=self, title="選擇 output 資料夾", initialdir=self.folder or self.cfg.get("folder") or None)
         if d:
             self.load_folder(d)
 
     def pick_files(self):
-        fs = filedialog.askopenfilenames(parent=self, title="選擇影片", initialdir=self.folder or None,
+        fs = filedialog.askopenfilenames(parent=self, title="選擇影片", initialdir=self.folder or self.cfg.get("folder") or None,
                                          filetypes=[("影片", " ".join("*" + e for e in EXTS)), ("所有檔案", "*.*")])
         if fs:
             self.load_paths(fs)
 
     def pick_ffmpeg(self):
-        d = filedialog.askdirectory(parent=self, title="選擇 ffmpeg.exe 所在的資料夾")
+        d = filedialog.askdirectory(parent=self, title="選擇 ffmpeg.exe 所在的資料夾", initialdir=self.cfg.get("ffmpeg_dir") or None)
         if not d:
             return
         for x in (Path(d), Path(d) / "bin"):

@@ -4,6 +4,7 @@
 Started by H3 Panel when a `tela render --preview on` job begins. It only reads data/preview/current.json
 (written by the panel) a few times per second and draws the low-resolution frame tela sends while sampling,
 so you can see early whether the video is going the right way. Upscale jobs show a before / after picture instead. Closing it never affects the panel or the job.
+It closes by itself when the panel is gone (closed, crashed or ended), so windows never pile up.
 """
 import json
 import os
@@ -19,6 +20,28 @@ sys.path.insert(0, str(ROOT))
 from h3panel.hud import segments  # noqa: E402
 
 FILE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "data" / "preview" / "current.json"
+
+
+class Panel:
+    """The panel process that opened this window (second argument); without it the window simply stays open."""
+
+    def __init__(self, pid: int) -> None:
+        self.pid, self.handle = pid, None
+        if pid and os.name == "nt":
+            import ctypes
+            from ctypes import wintypes
+            self.k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+            self.k32.OpenProcess.restype = wintypes.HANDLE
+            self.k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            self.k32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+            self.handle = self.k32.OpenProcess(0x00100000, False, pid)      # SYNCHRONIZE
+
+    def gone(self) -> bool:
+        if not self.pid:
+            return False
+        if os.name == "nt":
+            return not self.handle or self.k32.WaitForSingleObject(self.handle, 0) == 0
+        return os.getppid() != self.pid
 
 
 def _lang() -> dict:
@@ -72,9 +95,12 @@ class Preview:
         self.stopping = ""
         self.mtime = 0.0
         self.data: dict = {}
+        self.panel = Panel(int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0)
         self.root.after(200, self.poll)
 
     def poll(self) -> None:
+        if self.panel.gone():
+            return self.close()
         try:
             m = FILE.stat().st_mtime
             if m != self.mtime:

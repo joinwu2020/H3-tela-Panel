@@ -514,6 +514,7 @@ class App(tk.Tk):
         self.whisper_key = None
         self.duration = None
         self._img = None
+        self.video_dir = ""   # 上次選影片的資料夾
         self.color = "#FFFFFF"
         self.ocolor = "#000000"
         self._build()
@@ -729,15 +730,21 @@ class App(tk.Tk):
             self._color_btn(btn, c)
 
     def pick_video(self):
-        p = filedialog.askopenfilename(filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm"), ("All", "*.*")])
+        cur = os.path.dirname(self.video.get().strip()) or self.video_dir
+        p = filedialog.askopenfilename(initialdir=cur if os.path.isdir(cur) else (self.video_dir or None),
+                                       filetypes=[("Video", "*.mp4 *.mov *.mkv *.webm"), ("All", "*.*")])
         if p:
             self.video.set(p)
+            self.save_settings(SETTINGS_FILE, silent=True)
             self._update_duration()
 
     def pick_ffmpeg(self):
-        p = filedialog.askopenfilename(filetypes=[("ffmpeg", "ffmpeg*"), ("All", "*.*")])
+        cur = os.path.dirname(self.ffmpeg.get())
+        p = filedialog.askopenfilename(initialdir=cur if cur and os.path.isdir(cur) else None,
+                                       filetypes=[("ffmpeg", "ffmpeg*"), ("All", "*.*")])
         if p:
             self.ffmpeg.set(p)
+            self.save_settings(SETTINGS_FILE, silent=True)
 
     def _tool(self, name):
         ff = self.ffmpeg.get()
@@ -1201,7 +1208,13 @@ class App(tk.Tk):
     def save_settings(self, path, silent=False):
         try:
             with open(path, "w", encoding="utf-8") as fp:
-                json.dump(self.get_settings(), fp, ensure_ascii=False, indent=2)
+                d = self.get_settings()
+                if path == SETTINGS_FILE:  # 上次的影片與資料夾只記在自動設定，不寫進另存的預設檔
+                    v = self.video.get().strip()
+                    if os.path.isdir(os.path.dirname(v)):
+                        self.video_dir = os.path.dirname(v)
+                    d["video"], d["video_dir"] = v, self.video_dir
+                json.dump(d, fp, ensure_ascii=False, indent=2)
             if not silent:
                 self.status.set(f"設定已儲存：{os.path.basename(path)}")
         except Exception as e:
@@ -1217,7 +1230,13 @@ class App(tk.Tk):
             return
         try:
             with open(path, encoding="utf-8") as fp:
-                self.apply_settings(json.load(fp))
+                d = json.load(fp)
+            self.apply_settings(d)
+            if path == SETTINGS_FILE:
+                if os.path.isdir(d.get("video_dir") or ""):
+                    self.video_dir = d["video_dir"]
+                if os.path.isfile(d.get("video") or ""):
+                    self.video.set(d["video"])
             if not silent:
                 self.status.set(f"已載入：{os.path.basename(path)}")
         except Exception as e:

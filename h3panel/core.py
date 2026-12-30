@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261230.2"
+PANEL_VERSION = "20261230.3"
 import hashlib
 import json
 import os
@@ -1941,7 +1941,7 @@ def open_preview_window() -> None:
     if os.name == "nt" and exe.lower().endswith("python.exe"):
         exe = exe[:-10] + "pythonw.exe"
     try:
-        _PREVIEW_PROC[0] = subprocess.Popen([exe, str(script), str(PREVIEW_FILE)], cwd=str(ROOT), creationflags=NOWIN)
+        _PREVIEW_PROC[0] = subprocess.Popen([exe, str(script), str(PREVIEW_FILE), str(os.getpid())], cwd=str(ROOT), creationflags=NOWIN)
     except OSError:
         pass
 

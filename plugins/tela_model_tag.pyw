@@ -285,6 +285,7 @@ class App(tk.Tk):
         self.minsize(420, 300)
         self.files: list[Path] = []
         self.folder: Path | None = None             # last loaded folder (重新整理 rescans it)
+        self.dirs = {"folder": "", "files_dir": ""}  # remembered for the next start
         self.preview_img = None
         self.tmpdir = Path(tempfile.mkdtemp(prefix="tela_tag_"))
         self._preview_job = None
@@ -329,6 +330,8 @@ class App(tk.Tk):
                   self.v_prompt_pos, self.v_psize, self.v_pmax, self.v_palpha, self.v_pextend, self.v_pside):
             v.trace_add("write", lambda *_: self.on_option_change())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+        if self.dirs["folder"] and Path(self.dirs["folder"]).is_dir():
+            self.after(150, lambda: self.load_folder(Path(self.dirs["folder"])))
 
     # ---------------- UI ----------------
     def _build(self) -> None:
@@ -422,7 +425,7 @@ class App(tk.Tk):
         orow = ttk.Frame(o)
         orow.grid(row=3, column=0, columnspan=4, sticky="ew")
         ttk.Entry(orow, textvariable=self.v_outdir, width=36).pack(side="left", fill="x", expand=True)
-        ttk.Button(orow, text="…", width=3, command=lambda: self.v_outdir.set(filedialog.askdirectory() or self.v_outdir.get())).pack(side="left")
+        ttk.Button(orow, text="…", width=3, command=self.pick_outdir).pack(side="left")
         brow = ttk.Frame(left)
         brow.pack(fill="x", pady=8)
         ttk.Button(brow, text="輸出選取項目", command=lambda: self.run_export(all_files=False)).pack(side="left")
@@ -499,12 +502,28 @@ class App(tk.Tk):
             self.load_selected()
 
     def add_files(self) -> None:
-        self.add_paths(filedialog.askopenfilenames(filetypes=[("影片 / 圖片", "*.mp4 *.mov *.mkv *.webm *.png *.jpg *.jpeg *.webp"),
-                                                              ("影片", "*.mp4 *.mov *.mkv *.webm"),
-                                                              ("圖片", "*.png *.jpg *.jpeg *.webp")]))
+        fs = filedialog.askopenfilenames(initialdir=self._dir("files_dir", "folder"),
+                                         filetypes=[("影片 / 圖片", "*.mp4 *.mov *.mkv *.webm *.png *.jpg *.jpeg *.webp"),
+                                                    ("影片", "*.mp4 *.mov *.mkv *.webm"),
+                                                    ("圖片", "*.png *.jpg *.jpeg *.webp")])
+        if fs:
+            self.dirs["files_dir"] = str(Path(fs[0]).parent)
+            self.save_settings()
+            self.add_paths(fs)
+
+    def _dir(self, *keys) -> str | None:
+        """First remembered folder that still exists (start folder of a dialog)."""
+        return next((self.dirs[k] for k in keys if self.dirs.get(k) and Path(self.dirs[k]).is_dir()), None)
+
+    def pick_outdir(self) -> None:
+        cur = self.v_outdir.get().strip()
+        d = filedialog.askdirectory(initialdir=cur if cur and Path(cur).is_dir() else self._dir("folder", "files_dir"))
+        if d:
+            self.v_outdir.set(d)
+            self.save_settings()
 
     def add_folder(self) -> None:
-        d = filedialog.askdirectory(initialdir=str(self.folder) if self.folder else None)
+        d = filedialog.askdirectory(initialdir=str(self.folder) if self.folder else self._dir("folder", "files_dir"))
         if d:
             self.load_folder(Path(d))
 
@@ -517,6 +536,9 @@ class App(tk.Tk):
             return
         self.clear_files()
         self.folder = d
+        if self.dirs["folder"] != str(d):
+            self.dirs["folder"] = str(d)
+            self.save_settings()                        # at once, not only when the window is closed
         self.folder_lbl.configure(text=str(d))
         self.add_paths(items)
         self.folder_lbl.configure(text=f"{d}（{len(self.files)} 個）")
@@ -926,6 +948,7 @@ class App(tk.Tk):
                     var.set(data[key])
                 except tk.TclError:
                     pass
+        self.dirs.update({k: str(data.get(k) or "") for k in self.dirs})
         geo = data.get("geometry")
         if geo:
             self._fit_geometry(geo)
@@ -933,6 +956,7 @@ class App(tk.Tk):
     def save_settings(self) -> None:
         data = {k: v.get() for k, v in self._setting_vars().items()}
         data["geometry"] = self.geometry()
+        data.update(self.dirs)
         try:
             SETTINGS_FILE.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
         except OSError:
