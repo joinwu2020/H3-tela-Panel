@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-30.5
+# H3 Panel 2026-12-30.6 MV
 
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
