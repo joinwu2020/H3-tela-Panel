@@ -987,7 +987,7 @@ def _lv_ts(frames: int) -> str:
 
 def _t8_long(h3, kw: dict, prov: dict, values: dict, brief: str, seed: int) -> str:
     from . import core
-    total = core.frames_for(float(values.get("seconds") or 5))
+    total = core.form_frames(values)
     wf = int(str(values.get("window")) if str(values.get("window")).isdigit() else 141)
     stride = wf - 22
     n = 1 + -(-(total - wf) // stride)

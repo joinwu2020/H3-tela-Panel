@@ -356,7 +356,7 @@ class ScrollFrame(ttk.Frame):
             return
         w = e.widget
         try:
-            if not str(w).startswith(str(self)) or w.winfo_class() in ("Text", "Listbox", "TCombobox", "Canvas") \
+            if not str(w).startswith(str(self)) or w.winfo_class() in ("Text", "Listbox", "TCombobox", "Treeview", "Canvas") \
                     and w is not self.canvas:
                 return
         except (AttributeError, tk.TclError):
@@ -568,16 +568,21 @@ class LoraList(ttk.Frame):
     def add_row(self, file: str = "", strength: float = 1.0, mode: str = "auto") -> None:
         f = ttk.Frame(self.body)
         f.pack(fill="x", pady=1)
-        row = {"frame": f, "file": tk.StringVar(value=file), "st": tk.StringVar(value=f"{float(strength):g}"),
+        mode, _, gate = str(mode or "auto").partition(":")        # "branch:sigma=…:blocks=…" (tela 0.6.3)
+        row = {"gate": tk.StringVar(value=gate.replace(":", " ")),
+               "frame": f, "file": tk.StringVar(value=file), "st": tk.StringVar(value=f"{float(strength):g}"),
                "mode": tk.StringVar(value=mode if mode in self.MODES else "auto")}
-        row["box"] = FilterCombo(f, textvariable=row["file"], values=self.files, width=66)
-        row["box"].pack(side="left")
+        # packed from the right first: a narrow window shrinks the file name, never the buttons
+        ttk.Button(f, text="✕", width=2, command=lambda: self._remove(row)).pack(side="right")
+        ttk.Button(f, text="↑", width=2, command=lambda: self._move(row, -1)).pack(side="right")
+        ttk.Entry(f, textvariable=row["gate"], width=24).pack(side="right", padx=(0, 4))
+        ttk.Label(f, text=self.t("lora_gate")).pack(side="right", padx=(2, 2))
+        ttk.Combobox(f, textvariable=row["mode"], values=self.MODES, state="readonly", width=7).pack(side="right", padx=4)
+        ttk.Spinbox(f, textvariable=row["st"], from_=-1000, to=1000, increment=0.05, width=7).pack(side="right")
+        ttk.Label(f, text=self.t("f_lora_strength")).pack(side="right", padx=(6, 2))
+        row["box"] = FilterCombo(f, textvariable=row["file"], values=self.files, width=20)
+        row["box"].pack(side="left", fill="x", expand=True)
         row["box"].bind("<<ComboboxSelected>>", lambda e: self.on_pick and self.on_pick(row))
-        ttk.Label(f, text=self.t("f_lora_strength")).pack(side="left", padx=(6, 2))
-        ttk.Spinbox(f, textvariable=row["st"], from_=-1000, to=1000, increment=0.05, width=7).pack(side="left")
-        ttk.Combobox(f, textvariable=row["mode"], values=self.MODES, state="readonly", width=7).pack(side="left", padx=4)
-        ttk.Button(f, text="↑", width=2, command=lambda: self._move(row, -1)).pack(side="left")
-        ttk.Button(f, text="✕", width=2, command=lambda: self._remove(row)).pack(side="left")
         self.rows.append(row)
 
     def _remove(self, row) -> None:
@@ -601,7 +606,8 @@ class LoraList(ttk.Frame):
                 st = float(r["st"].get())
             except ValueError:
                 st = 1.0
-            out.append([r["file"].get(), round(st, 3), r["mode"].get()])
+            gate = ":".join(r["gate"].get().split())
+            out.append([r["file"].get(), round(st, 3), r["mode"].get() + (":" + gate if gate else "")])
         return out
 
     def set(self, items) -> None:
@@ -638,6 +644,8 @@ class ModeForm(ttk.Frame):
         if f.get("label"):                             # e.g. 參考圖（選填）on the text-to-image tabs
             parent.grid_slaves(row=row, column=0)[0].configure(text=self.t(f["label"]))
         hint_key = f"h_{self.mode}_{key}"
+        if self.mode == "mv" and hint_key not in self.t.base:
+            hint_key = "h_ref_" + key                    # same option as in the multi-ref tab
         hint = self.t(hint_key) if hint_key in self.t.base else ""
 
         def with_hint(make):
@@ -730,7 +738,9 @@ class ModeForm(ttk.Frame):
         # get the room (open / closed is remembered per tab)
         adv_files = {"control", "controlnet", "dials", "prompt_refs", "extend", "dub_lock"}   # optional extras live in the fold too
         keep = lambda f: (f["type"] in ("files", "file") and f["key"] not in adv_files) \
-            or f["key"] == "variant"  # noqa: E731  (swap / edit stays visible)
+            or f["key"] in ("variant", "singer_note", "scene_note")  # noqa: E731  (swap / edit stays visible)
+        if self.mode == "mv":
+            adv_files.add("refmods")                   # keeps the segment list on the first screen
         mats = [f for f in self.spec["fields"] if keep(f)]
         opts = [f for f in self.spec["fields"] if not keep(f)]
         for f in mats:
@@ -765,8 +775,18 @@ class ModeForm(ttk.Frame):
             self.sheet = SheetPanel(self)
             self.sheet.grid(row=r, column=1, columnspan=2, sticky="nsew", pady=(0, 4))
             r += 1
+        if self.mode == "mv":                            # segment list, editor, joining
+            from .mv_panel import MvPanel
+            self.prompt.configure(height=2)
+            self.grid_slaves(row=r - 1, column=0)[0].configure(text=self.t("mv_style"))
+            self.rowconfigure(r - 1, weight=0)
+            self.mv = MvPanel(self)
+            self.mv.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(4, 6))
+            self.rowconfigure(r, weight=1)
+            r += 1
         ef = ttk.Frame(self)
-        ef.grid(row=r, column=1, columnspan=2, sticky="ew")
+        if self.mode != "mv":
+            ef.grid(row=r, column=1, columnspan=2, sticky="ew")
         self.enh_btn = ttk.Button(ef, text=self.t("enhance"), command=self.enhance)
         self.enh_btn.pack(side="left")
         ttk.Button(ef, text=self.t("enhance_undo"), command=self.undo_enhance).pack(side="left", padx=6)

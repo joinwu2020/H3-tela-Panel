@@ -35,7 +35,7 @@ def _h3_fields(m):
         ("pics", "參考圖（≤ 9 張）", "images", None, False),
         ("duration", "目標時長（秒）", "int", st.default(df, "duration_seconds", fallback=5), False),
         ("long", "長片 || 分段", "check", False, False),
-        ("window", "分窗幀數", "combo", ["362", "294", "141", "124"], "362"),
+        ("window", "分窗幀數", "combo", ["362", "294", "192", "141", "124"], "362"),
         ("shots", "鏡頭數量", "combo", st.opt(h3, "SHOT_COUNT_OPTIONS", ["AUTO"]), None),
         ("rewrite", "改寫模式", "combo", st.opt(h3, "REWRITE_MODES", ["strict", "balanced", "creative"]),
          st.default(df, "rewrite_mode", fallback="balanced")),

@@ -36,7 +36,7 @@ def route_for(mode: str, values: dict[str, Any]) -> Route:
 def plan_windows(values: dict[str, Any]) -> tuple[int, int, float, float]:
     """(total frames, beats, effective seconds of the whole clip, seconds per window)."""
     from . import core
-    frames = core.frames_for(float(values.get("seconds") or 5))
+    frames = core.form_frames(values)
     win = str(values.get("window") or "off")
     if win in ("True", "true", "1"):
         win = "141"

@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261230"
+PANEL_VERSION = "20261230.2"
 import hashlib
 import json
 import os
@@ -484,6 +484,25 @@ def refmod_specs(paths: list[str], strength: float, s: "Settings") -> list[str]:
     return out
 
 
+def form_frames(v: dict, s: "Settings | None" = None) -> int:
+    """Frame count of a video form. One audio track that drives the video (multi-ref, audio = forced, no guide video):
+    seconds 0 = as long as the song, and a windowed run never outlasts it. tela slices the track per window by time;
+    past the end of the file the later windows would hear a shifted part of the song."""
+    sec = float(v.get("seconds") if v.get("seconds") not in ("", None) else 5)
+    song = v.get("audio_file") if not v.get("video") and (v.get("audio") or "forced") == "forced" else ""
+    frames = frames_for(sec or 5)
+    win = str(v.get("window") or "off")
+    if song and (sec <= 0 or (win.isdigit() and int(win) > 1 and frames > int(win))):
+        dur = probe_video(song, s)["duration"]
+        if dur <= 0:
+            if sec <= 0:
+                raise JobError("err_song_len")
+            return frames
+        fit = max([n for n in VALID_FRAMES if n <= dur * FPS + 0.01] or VALID_FRAMES[:1])
+        return fit if sec <= 0 else min(frames, fit)
+    return frames
+
+
 def frames_for(seconds: float) -> int:
     want = seconds * FPS - 0.5
     return next((v for v in VALID_FRAMES if v >= want), VALID_FRAMES[-1])
@@ -603,7 +622,7 @@ PRESETS: dict[str, list[dict[str, Any]]] = {
 # Form schema shared by every UI. type: combo / text / multiline / int / float / check / file / files
 
 # context windows (tela long-video): official 124 / 141, plus 12 s / 15 s windows; overlap 22
-WINDOWS = ["off", "124", "141", "294", "362"]
+WINDOWS = ["off", "124", "141", "192", "294", "362"]
 MODES: dict[str, dict[str, Any]] = {
     "img": {"image": True, "ckpt_hint": r"h3[-_]?image|image", "fields": [
         {"key": "pics", "type": "files", "kind": "image", "optional": True, "label": "f_pics_opt"},
@@ -648,7 +667,7 @@ MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
     {"key": "prompt_style", "type": "combo", "options": ["concise", "h3_6section"], "default": "concise"},
     {"key": "start", "type": "float", "default": 0, "min": 0, "max": 3600},
     {"key": "seconds", "type": "float", "default": 0, "min": 0, "max": 600},
-    {"key": "window", "type": "combo", "options": ["auto", "off", "124", "141", "226", "294", "362"], "default": "auto"},
+    {"key": "window", "type": "combo", "options": ["auto", "off", "124", "141", "192", "226", "294", "362"], "default": "auto"},
     {"key": "ratio", "type": "combo", "options": ["auto", "16:9", "9:16", "4:3", "3:4", "1:1"], "default": "auto"},
     {"key": "out_mp", "type": "combo", "options": ["0.38", "0.5", "0.57", "0.7", "0.98"], "default": "0.57"},
     {"key": "guide_mp", "type": "combo", "options": ["auto", "0.28", "0.38", "0.46", "1:1"], "default": "auto"},
@@ -657,6 +676,7 @@ MODES["remake"] = {"ckpt_hint": r"remake|viggle", "remake": True, "fields": [
     {"key": "pins", "type": "text", "default": ""},
     {"key": "keyframe_until", "type": "float", "default": 0.9, "min": 0, "max": 1},
 ]}
+next(f for f in MODES["ref"]["fields"] if f["key"] == "seconds")["min"] = 0      # 0 = as long as the song
 MODES["ref"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "refmod", "optional": True})
 MODES["img"]["fields"].insert(1, {"key": "refmods", "type": "files", "kind": "refmod", "optional": True})
 MODES["img"]["fields"].insert(2, {"key": "refmod_strength", "type": "float", "default": 1.0, "min": 0, "max": 1})
@@ -749,6 +769,28 @@ MODES["ideo"] = {"ckpt_hint": r"ideogram", "ckpt_only": r"ideogram", "image": Tr
     {"key": "ideo_lang", "type": "combo", "options": ["en", "en+zh", "zh"], "default": "en"},
 ]}
 PRESETS["ideo"] = [{"id": "ideo12"}]
+# Music video (tab_mv.py): the multi-ref mode once per part of a song; jobs are queued as "ref"
+_REF = {f["key"]: f for f in MODES["ref"]["fields"]}
+MODES["mv"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
+    dict(_REF["pics"], label="f_mv_pics"),
+    {"key": "song", "type": "file", "kind": "audio"},
+    {"key": "voice", "type": "file", "kind": "audio", "optional": True},
+    {"key": "lyric", "type": "file", "kind": "lyric", "optional": True},
+    {"key": "singer_note", "type": "text", "default": ""},
+    {"key": "scene_note", "type": "text", "default": ""},
+    dict(_REF["refmods"]), dict(_REF["refmod_strength"]),
+    {"key": "singer_type", "type": "combo", "options": ["person", "animal"], "default": "person"},
+    {"key": "seg_max", "type": "combo", "options": ["5.9", "10.8", "15.8", "20.7"], "default": "15.8"},
+    dict(_REF["window"], default="141"), dict(_REF["ratio"], options=VIDEO_RATIOS, default="9:16"), dict(_REF["side"], default="544"),
+    dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
+    dict(_REF["pic_size"]),
+]}
+PRESETS["mv"] = [dict(p) for p in PRESETS["ref"]]
+# dance / motion / look LoRAs of the T8 music workflow (first pass); only the ones that are installed are filled in.
+# Its acceleration LoRAs are left out: the sampling preset already brings one.
+MV_LORAS = [("Dance Beat-Sync Slider.safetensors", 0.7), ("DANCE-minimax-h3.safetensors", 0.7),
+            ("Motion_Repair_V2.safetensors", 0.5), ("motion_speed_slider_mmh3_v1.1.safetensors", 3.0),
+            ("真实电影质感V0.1.safetensors", 0.2)]
 
 
 def ideo_size(ratio: str, mp: float) -> str:
@@ -790,6 +832,7 @@ COMMON_FIELDS = [
 ]
 EXT = {"refmod": (".safetensors",), "image": (".png", ".jpg", ".jpeg", ".webp", ".bmp"), "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"),
        "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
+EXT["lyric"] = (".lrc", ".srt")
 EXT["media"] = EXT["image"] + EXT["video"] + EXT["audio"]
 EXT["upmedia"] = EXT["video"] + EXT["image"]
 EXT["latent"] = (".safetensors",)
@@ -1146,6 +1189,8 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
 
     lowbit = bool(re.search(r"int4|w4a8|w4a4|nvfp4", Path(ck).name, re.I))
     loras = lora_stack(preset, v, models["loras"], lowbit)
+    if any("=" in m for _, _, m in loras):
+        need_tela(s, (0, 6, 3))
 
     req: dict[str, Any] = {"prompt": str(v["prompt"]).strip(), "seed": seed}
     if preset.get("sampler"):
@@ -1328,7 +1373,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         if rms:
             req["refmods"] = rms
     else:
-        frames = frames_for(float(v.get("seconds") or 5))
+        frames = form_frames(v, s) if mode == "ref" else frames_for(float(v.get("seconds") or 5))
         req["frames"] = frames
         ratio = v.get("ratio") or "16:9"
         if ratio != "auto":
@@ -1543,6 +1588,24 @@ def lora_family(name: str) -> str:
     return next((fam for fam, pat in LORA_FAMILIES if re.search(pat, n)), "")
 
 
+def lora_gate(text: str) -> str:
+    """tela 0.6.3 LoRA conditions, typed as `sigma=0.76..1.0 blocks=0..41` → `sigma=0.76..1.0:blocks=0..41`."""
+    out = {}
+    for part in re.split(r"[\s:;]+", str(text or "").strip().lower()):
+        if not part:
+            continue
+        m = re.fullmatch(r"sigma=(\d*\.?\d+)\.\.(\d*\.?\d+)", part)
+        if m and "sigma" not in out and float(m[1]) <= float(m[2]) <= 1:
+            out["sigma"] = part
+            continue
+        m = re.fullmatch(r"blocks=((?:\d+(?:\.\.\d+)?)(?:,\d+(?:\.\.\d+)?)*)", part)
+        rng = [[int(x) for x in p.split("..")] for p in m[1].split(",")] if m else []
+        if not m or "blocks" in out or any(r[0] > r[-1] for r in rng):
+            raise JobError("err_lora_gate")
+        out["blocks"] = part
+    return ":".join(out[k] for k in ("sigma", "blocks") if k in out)
+
+
 def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> list[list]:
     """Preset LoRAs first, then the user's list. Same file twice → the user's row wins (strength/mode).
     Pre-quantized INT4/NVFP4 checkpoints only accept branch mode, so fold is turned into branch there."""
@@ -1563,18 +1626,27 @@ def lora_stack(preset: dict, v: dict, available: list[str], lowbit: bool) -> lis
             st = float(st)                       # no range limit: some LoRAs are meant for ±10 or more
         except (TypeError, ValueError):
             raise JobError("err_lora_strength")
-        stack = [x for x in stack if Path(x[0]).name.lower() != Path(file).name.lower()]
-        stack.append([file, round(st, 3), mode or "auto"])
+        # mode = "branch" or "branch:sigma=…:blocks=…"; the same file may appear twice with different conditions
+        mode, _, gate = str(mode or "auto").partition(":")
+        gate = lora_gate(gate)
+        if (gate and mode == "ref") or ("sigma=" in gate and mode == "fold"):
+            raise JobError("err_lora_gate_mode")
+        if "sigma=" in gate:
+            mode = "branch"
+        stack = [x for x in stack if Path(x[0]).name.lower() != Path(file).name.lower()
+                 or (gate and ":" in x[2] and x[2].partition(":")[2] != gate)]
+        stack.append([file, round(st, 3), f"{mode}:{gate}" if gate else mode])
     fams = {lora_family(f) for f, _, _ in stack} - {""}
     if len(fams) > 1:                           # two acceleration LoRAs fight over the sampling schedule
         raise JobError("err_two_distill:" + " + ".join(sorted(fams)))
     out = []
     for file, st, mode in stack:
+        mode, _, gate = mode.partition(":")
         if mode == "auto":
             mode = "branch" if lowbit else ""
         elif lowbit and mode == "fold":
             mode = "branch"
-        out.append([file, st, mode])
+        out.append([file, st, ":".join(x for x in (mode, gate) if x)])
     return out
 
 
