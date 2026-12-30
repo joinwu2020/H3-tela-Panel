@@ -66,11 +66,11 @@ class MvPanel(ttk.Frame):
         self.form, self.app, self.t = form, form.app, form.t
         self.m: dict = {}                                     # see mv.analyse
         self.busy, self._filling, self._i, self._later, self.test = False, False, -1, None, ""
-        self.wait: dict[str, str] = {}                        # "film" / "test" → wait / run / bad
+        self._last = 0.0                                      # time of the last queued run
 
         a = ttk.Frame(self)
         a.pack(fill="x")
-        for key, fn in (("mv_cut", self.analyse), ("mv_play", self.play), ("mv_try", self.render_some), ("mv_gen", self.render_song),
+        for key, fn in (("mv_cut", self.analyse), ("mv_play", self.play), ("mv_try", self.render_some),
                         ("mv_song", self.put_song), ("mv_open", self.open_clip)):
             ttk.Button(a, text=self.t(key), command=fn).pack(side="left", padx=(0, 6))
         self.msg = ttk.Label(self, text=self.t("mv_hint"), foreground=GREY, justify="left")
@@ -119,12 +119,14 @@ class MvPanel(ttk.Frame):
         s2.pack(side="right", fill="y")
         self.tx.pack(side="left", fill="both", expand=True)
         self.tx.bind("<<Modified>>", self._typed)
+        self.tx.bind("<<Paste>>", self._pasted)
 
-        for key in ("singer_note", "scene_note", "singer_type"):     # the automatic prompt follows the settings
+        for key in ("singer_note", "prompt_mode", "light", "scene_note", "singer_type"):     # the automatic prompt follows the settings
             form.widgets[key].trace_add("write", lambda *_: self._soon())
         form.widgets["window"].trace_add("write", lambda *_: self._relay())
         form.widgets["pics"].on_change = self._soon
-        form.prompt.bind("<KeyRelease>", lambda _e: self._soon(), add="+")
+        self._text = ("", 0, 0)
+        form.prompt.bind("<<Modified>>", self._prompt_changed)
         self.app.on_event(self._event)
 
     # ---- state
@@ -142,11 +144,17 @@ class MvPanel(ttk.Frame):
         if self.rows() and win.isdigit() and win != self.m["win"]:
             mv.lay_out(self.m, win)
             self.fill(0)
+            self._soon()
+
+    def _prompt_changed(self, _e=None) -> None:
+        if self.form.prompt.edit_modified():                   # typed, pasted, dropped or loaded
+            self.form.prompt.edit_modified(False)
+            self._soon()
 
     def _soon(self) -> None:
         if self._later:
             self.after_cancel(self._later)
-        self._later = self.after(300, lambda: (setattr(self, "_later", None), self._show_prompt()))
+        self._later = self.after(300, self._follow)
 
     def say(self, key: str, color: str = BLUE, **kw) -> None:
         self.msg.configure(text=self.t(key, **kw), foreground=color)
@@ -161,10 +169,11 @@ class MvPanel(ttk.Frame):
 
     # ---- list
     def _row(self, n: int) -> tuple:
-        r = self.rows()[n]
+        r, parts = self.rows()[n], self._parts()
         words = " / ".join(x for t, x in self.m["lines"] if r["a"] <= t * FPS < r["b"])
         return n + 1, f"{clock(r['a'])} – {clock(r['b'])}", self.t("mv_shot_" + r["shot"]), words, \
-            self.t("mv_by_hand") if r["prompt"] else r["act"]
+            self.t("mv_by_hand") if r["prompt"] else \
+            self.t("mv_part", n=min(n + 1, len(parts))) if parts else r["act"]
 
     def fill(self, select: int = 0) -> None:
         self.tv.delete(*self.tv.get_children())
@@ -248,6 +257,45 @@ class MvPanel(ttk.Frame):
         self.refresh_rows()
         self._label()
 
+    def _pasted(self, _e=None):
+        """A prompt with || pasted into the box of one window: one part per window from here on, the last one repeats."""
+        try:
+            text = self.clipboard_get()
+        except tk.TclError:
+            return None
+        parts = mv.split(text)
+        if len(parts) < 2 or self._i < 0:
+            return None                                        # ordinary text
+        rows = self.rows()[self._i:]
+        for n, r in enumerate(rows):
+            r["prompt"] = parts[min(n, len(parts) - 1)]
+        self.refresh_rows()
+        self._show_prompt()
+        self._say_parts(len(parts), len(rows))
+        return "break"
+
+    def _say_parts(self, n: int, w: int) -> None:
+        self.say("mv_pasted" + ("" if n == w else "_few" if n < w else "_many"), RED if n > w else GREEN, n=n, w=w)
+
+    def _parts(self) -> list[str]:
+        custom = self.form.widgets["prompt_mode"].get() == "custom"
+        return mv.split(self.form.prompt.get("1.0", "end")) if custom else []
+
+    def _follow(self) -> None:
+        """The settings or the prompt above changed."""
+        self._later = None
+        text = self.form.prompt.get("1.0", "end")
+        if text != self._text[0] and mv.is_own(text) and not mv.is_own(self._text[0]):
+            self.form.widgets["prompt_mode"].set("custom")     # a finished prompt was pasted: use it as it is
+        parts = self._parts()
+        state = (text, len(self.rows()), len(parts))
+        if self.rows() and state != self._text:
+            self.refresh_rows()
+            if parts:
+                self._say_parts(len(parts), len(self.rows()))
+        self._text = state
+        self._show_prompt()
+
     def _auto(self) -> None:
         for n in self.picked():
             self.rows()[n]["prompt"] = ""
@@ -307,6 +355,7 @@ class MvPanel(ttk.Frame):
         self.say("mv_cut_ok" if m["rests"] else "mv_no_rest", GREEN if m["rests"] else RED, n=len(m["rows"]), w=m["win"],
                  sec=f"{m['total'] / FPS:.1f}", q=len(m["rests"]))
         self.form.save_state()
+        self._soon()
         return None
 
     def play(self) -> None:
@@ -323,22 +372,20 @@ class MvPanel(ttk.Frame):
         first, last = (some[0], some[-1]) if some else (0, len(self.rows()) - 1)
         out = mv.job_values(self.m, first, last, v, self.folder(), self.app.settings)
         out["mv_run"] = "test" if some else "film"
+        # several songs can wait in the queue: each run carries what its MV file needs
+        out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs")}, "rests": self.m["rests"], "total": self.m["total"]}
         return out
 
     def _submit(self, some: list[int] | None) -> None:
         name = "test" if some else "film"
-        if self.wait.get(name) in ("wait", "run"):
-            return self.say("mv_running")
+        if time.time() - self._last < 1:                       # a double click is one run
+            return None
         try:
             v = self.job(some)
-            if not some and mv.ready(self.m):
-                if not messagebox.askyesno(self.t("mv_gen"), self.t("mv_film_again"), parent=self):
-                    return None
-                v["seed"] = -1
             self.app.queue.submit("ref", v)
         except core.JobError as e:
             return self.form._err(e)
-        self.wait[name] = "wait"                               # at once: a second click must not queue it again
+        self._last = time.time()
         self.form.save_state()
         n = some[-1] - some[0] + 1 if some else len(self.rows())
         return self.say("mv_queued_" + name, BLUE, n=n, sec=f"{v['seconds']:.1f}")
@@ -354,9 +401,7 @@ class MvPanel(ttk.Frame):
         if not name or kind not in ("started", "finished", "removed"):
             return
         if kind == "started":
-            self.wait[name] = "run"
             return self.say("mv_run_" + name)
-        self.wait.pop(name, None)
         if kind == "removed" or job.get("cancel") or job.get("status") == "cancelled":
             return self.say("mv_stopped", GREY)
         if job.get("status") != "done":
@@ -364,10 +409,13 @@ class MvPanel(ttk.Frame):
         if name == "test":
             self.test = job["out"]
             return self.say("mv_test_ok", GREEN, name=Path(job["out"]).name)
-        self.m["film"] = {"out": job["out"], "seed": job.get("seed", 0)}
-        self.test = ""
-        self.form.save_state()
-        return self.put_song()
+        v = job["values"].get("mv_job") or self.form.values()
+        m = {"rests": v.get("rests", self.m.get("rests")), "total": v.get("total", self.m.get("total")),
+             "film": {"out": job["out"], "seed": job.get("seed", 0)}}
+        if self.rows() and v["song"] == self.form.widgets["song"].get():     # still the song on this page
+            self.m["film"], self.test = m["film"], ""
+            self.form.save_state()
+        return self._export(m, v)
 
     def open_clip(self) -> None:
         for p in (self.test, (self.m.get("film") or {}).get("mv"), (self.m.get("film") or {}).get("out")):
@@ -376,24 +424,30 @@ class MvPanel(ttk.Frame):
         return None
 
     def put_song(self) -> None:
-        """Full song under the finished picture (runs by itself after ②)."""
+        """MV file once more, e.g. after a change of the lyrics or their style."""
         try:
-            song = self._need()["song"]
+            v = self._need()
             if not mv.ready(self.m):
                 raise core.JobError("err_mv_missing")
         except core.JobError as e:
             return self.form._err(e)
-        if self.busy:
+        return None if self.busy else self._export(self.m, v)
+
+    def _export(self, m: dict, v: dict) -> None:
+        """MV file: lyrics on the picture and / or the full song. Runs by itself after a whole song, when there is something to do."""
+        film = m["film"]
+        if not mv.needs_finish(v):
+            film.pop("mv", None)
+            self.say("mv_plain_ok", GREEN, name=Path(film["out"]).name)
             return None
         self.busy = True
         self.say("mv_joining")
-        m = self.m
-        dst = core.output_dir(self.app.settings) / time.strftime("%Y%m%d") / f"MV_{Path(song).stem}_{time.strftime('%H%M%S')}.mp4"
+        dst = core.output_dir(self.app.settings) / time.strftime("%Y%m%d") / f"MV_{Path(v['song']).stem}_{time.strftime('%H%M%S')}.mp4"
 
         def work() -> None:
             err = None
             try:
-                mv.put_song(m, song, dst, self.app.settings)
+                mv.finish(m, v, dst, self.app.settings)
             except Exception as e:  # noqa: BLE001
                 err = e
             self.app.call_soon(lambda: self._done(m, dst, err))
@@ -408,5 +462,4 @@ class MvPanel(ttk.Frame):
         m["film"]["mv"] = str(dst)
         self.form.save_state()
         self.say("mv_join_ok", GREEN, name=dst.name)
-        open_path(str(dst))
         return None

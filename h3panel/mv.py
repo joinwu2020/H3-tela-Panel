@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import uuid
 from pathlib import Path
 
 from . import core
@@ -65,25 +66,32 @@ def rests(env: list[float], shortest: float = 0.45) -> list[tuple[float, float]]
     return [(round(a, 2), round(b, 2)) for a, b in quiet if b - a >= shortest]
 
 
+def lyric_text(path: str) -> str:
+    raw = Path(path).read_bytes()
+    for enc in ("utf-8-sig", "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "cp950", "gb18030"):
+        try:
+            return raw.decode(enc)
+        except UnicodeError:
+            continue
+    return ""
+
+
+def lrc_offset(text: str) -> float:
+    off = re.search(r"\[offset:\s*([+-]?\d+)", text, re.I)
+    return int(off[1]) / 1000 if off else 0.0                 # a positive offset shows the lyrics earlier
+
+
 def lyrics(path: str) -> list[tuple[float, str]]:
     """[(start in seconds, text)] of an .lrc or .srt file."""
     if not path or not Path(path).is_file():
         return []
-    raw = Path(path).read_bytes()
-    text = ""
-    for enc in ("utf-8-sig", "utf-16" if raw[:2] in (b"\xff\xfe", b"\xfe\xff") else "cp950", "gb18030"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeError:
-            continue
+    text = lyric_text(path)
     out = []
     if Path(path).suffix.lower() == ".srt":
         for m in re.finditer(r"(\d+):(\d+):(\d+)[,.](\d+)\s*-->[^\n]*\n(.*?)(?=\r?\n\s*\r?\n|\Z)", text, re.S):
             out.append((int(m[1]) * 3600 + int(m[2]) * 60 + int(m[3]) + float("0." + m[4]), " ".join(m[5].split())))
     else:
-        off = re.search(r"\[offset:\s*([+-]?\d+)", text, re.I)
-        off = int(off[1]) / 1000 if off else 0.0             # a positive offset shows the lyrics earlier
+        off = lrc_offset(text)
         for line in text.splitlines():
             tags = re.findall(r"\[(\d+):(\d+(?:[.:]\d+)?)\]", line)
             words = re.sub(r"\[[^\]]*\]|<\d+:[\d.]+>", "", line).strip()
@@ -172,6 +180,22 @@ ACTIONS = {
 }
 CAMERA = ["The camera pushes in slowly and slightly.", "The camera holds steady with a slight handheld breathing motion.",
           "The camera eases back slowly to the wider framing.", "The camera drifts slowly to one side."]
+# stage light: what the set is dressed with, then what the light does (one line per window, in turn)
+LIGHTS = {
+    "disco": ("dressed for a disco party: dimmed room light, a slowly rotating mirror ball, small warm string lights, "
+              "soft red, green and gold spotlights",
+              ["Mirror-ball light dots drift over {who} and the set.", "Red, green and gold spotlights sweep across {who} on the beat.",
+               "The string lights glow warmly behind {who} while mirror-ball dots glide over the walls."]),
+    "concert": ("lit like a concert stage: dimmed room light, strong colored backlight, moving spotlight beams visible in thin haze",
+                ["Moving spotlight beams cross behind {who} through the thin haze.", "The colored backlight pulses on the beat around {who}.",
+                 "A bright spotlight stays on {who} while blue and magenta beams sweep across the set."]),
+    "neon": ("lit for a night club: dimmed room light, glowing pink and cyan neon tubes, colored reflections on the surfaces",
+             ["Pink and cyan neon light slides over {who} with the rhythm.", "The neon tubes flicker brighter on the beat and tint {who}.",
+              "Colored neon reflections move over the surfaces around {who}."]),
+    "warm": ("lit for an intimate ballad: dimmed room light, small warm string lights, a soft golden key light, gentle glowing bokeh",
+             ["Soft golden light rests on {who}, warm bokeh glowing behind.", "The string lights shimmer slowly around {who}.",
+              "The golden light grows a little brighter on {who} with the melody."]),
+}
 MOVE = {"close": "a medium close-up of the face and upper body", "mid": "a medium shot from the front",
         "full": "a full-body view", "dance": "a full-body view"}
 
@@ -220,11 +244,49 @@ def _act(m: dict, v: dict, n: int) -> str:
     return text.format(**WORDS["animal" if animal else "person"])
 
 
+def is_own(text: str) -> bool:
+    """A finished prompt or shot descriptions, not just a remark on the style."""
+    return "||" in text or "subject_definitions:" in text or bool(re.search(r"\[Shot \d", text))
+
+
+def split(text) -> list[str]:
+    return [p.strip() for p in str(text or "").split("||") if p.strip()]
+
+
+def own_part(m: dict, n: int, v: dict) -> str:
+    """What the user wrote for window n: in its own box, else (custom) part n of the prompt above; the last one repeats, as in tela."""
+    parts = split(v.get("prompt")) if v.get("prompt_mode") == "custom" else []
+    return m["rows"][n]["prompt"].strip() or (parts[min(n, len(parts) - 1)] if parts else "")
+
+
+def for_song(text: str, sing: bool) -> str:
+    """A six-section prompt written for something else: only what ties it to the song is added; the shots stay as they are."""
+    if "<Audio 1>" in text:
+        return text
+    head, *rest = re.split(r"(?m)^(?=(?:subject_definitions|summary|retention_analysis|detailed_description|overall_soundscape|"
+                           r"non_diegetic_music):)", text)
+    out = [head] if head.strip() else []
+    for sec in rest:
+        if sec.startswith("retention_analysis:"):
+            sec = sec.rstrip() + "\n" + AUDIO_KEPT[sing] + "\n\n"
+        elif not sec.startswith(("overall_soundscape:", "non_diegetic_music:")):
+            sec = sec.rstrip() + "\n\n"
+        else:
+            continue
+        out.append(sec)
+    return "".join(out) + "overall_soundscape:\n" + AUDIO_HEARD[sing] + "\n\nnon_diegetic_music:\nN/A"
+
+
+AUDIO_KEPT = {True: "<Audio 1>: fully_copy, the lead vocal sung by <Subject 1>.", False: "<Audio 1>: fully_copy."}
+AUDIO_HEARD = {True: "The singing voice of <Audio 1>, coming from <Subject 1>.", False: "The music of <Audio 1>."}
+
+
 def beat(m: dict, n: int, v: dict) -> str:
     """The six-section prompt of window n."""
     row, last = m["rows"][n], n == len(m["rows"]) - 1
-    if row["prompt"].strip():
-        return row["prompt"].strip()
+    mine = own_part(m, n, v)
+    if "detailed_description:" in mine:
+        return for_song(mine, row["shot"] in ("close", "mid", "full"))
     shot, words = row["shot"], WORDS.get(v.get("singer_type"), WORDS["person"])
     before = m["rows"][n - 1]["shot"] if n else ""
     pics, empty = v.get("pics") or [], shot == "scene"
@@ -235,10 +297,17 @@ def beat(m: dict, n: int, v: dict) -> str:
     who += (" " + _dot(note)) if note else ""
     where = "<Scene 1>: " + ("The location in <Picture 2>, follow the reference picture exactly." if len(pics) > 1
                              else "" if v.get("scene_note") else "A concert stage with warm backlight and thin haze.")
+    dress, beams = LIGHTS.get(v.get("light"), ("", []))
+    if dress and where.endswith("."):
+        where = f"{where[:-1]}, {dress}."
+    elif dress:                                              # only the user's own words describe the set
+        where += f"A set {dress}."
     where = (where + " " + _dot(v.get("scene_note"))).replace(":  ", ": ").rstrip()
     d = [FRAMING[shot]]
     if n and before != shot and not empty:
         d = [f"The camera glides smoothly into {MOVE[shot]}, the whole face of <Subject 1> clearly visible."]
+    if beams:
+        d.append(beams[n % len(beams)].format(who="<Scene 1>" if empty else "<Subject 1>"))
     act = _act(m, v, n)
     if empty:
         d.append(_dot(act))
@@ -250,9 +319,12 @@ def beat(m: dict, n: int, v: dict) -> str:
                      "loud notes and small on the soft ones.")
             d.append(_pauses(m["rests"], row["a"] / FPS, row["b"] / FPS))
         d.append(_dot(act) if "<Subject 1>" in act else ("While singing, " if sing else "") + "<Subject 1> " + _dot(act))
-    d += [_dot(v.get("prompt")), CAMERA[n // 2 % len(CAMERA)]]
+    d += [_dot(v.get("prompt")) if v.get("prompt_mode") != "custom" and not is_own(v.get("prompt") or "") else "", CAMERA[n // 2 % len(CAMERA)]]
     if not last and not empty:
         d.append(f"The movement ends with both {words['hands']} back in front of the chest.")
+    shots = "[Shot 1] " + " ".join(z for z in d if z)
+    if mine:                                                 # only the shots were written: word for word, between our definitions
+        shots = mine if mine.startswith("[Shot") else "[Shot 1] " + mine
     verb = "sings <Audio 1>" if sing else "dances to <Audio 1>"
     text = ["subject_definitions:"] + ([] if empty else [who]) + [where, "", "summary:"]
     text.append("[reference generation] " + ("<Scene 1> with moving light, in time with <Audio 1>." if empty else
@@ -261,10 +333,12 @@ def beat(m: dict, n: int, v: dict) -> str:
     if not empty:
         text.append("<Subject 1> (throughout [Shot 1]): " + ("fully_preserved from <Picture 1>" if pics else "fully_preserved")
                     + "; one single performer in frame.")
-    text.append("<Scene 1> (throughout [Shot 1]): " + ("fully_preserved from <Picture 2>." if len(pics) > 1 else "consistent throughout."))
-    text.append("<Audio 1>: fully_copy" + (", the lead vocal sung by <Subject 1>." if sing else "."))
-    text += ["", "detailed_description:", "[Shot 1] " + " ".join(z for z in d if z), "", "overall_soundscape:",
-             "The singing voice of <Audio 1>, coming from <Subject 1>." if sing else "The music of <Audio 1>.",
+    text.append("<Scene 1> (throughout [Shot 1]): " + ("fully_preserved from <Picture 2>" if len(pics) > 1
+                                                       else "consistent throughout")
+                + (", with the stage lighting added." if dress else "."))
+    text.append(AUDIO_KEPT[sing])
+    text += ["", "detailed_description:", shots, "", "overall_soundscape:",
+             AUDIO_HEARD[sing],
              "", "non_diegetic_music:", "N/A"]
     return "\n".join(text)
 
@@ -299,10 +373,33 @@ def ready(m: dict) -> bool:
     return bool(out) and Path(out).is_file()
 
 
-def put_song(m: dict, song: str, dst: Path, s) -> None:
-    """The finished picture, untouched (it may run up to 16 frames past the song), with the full song as its sound."""
+def needs_finish(v: dict) -> bool:
+    """tela already puts the song under the picture. Another file is only made for lyrics on the picture, or when the
+    singer was driven by a separate vocal track and the full song has to come back."""
+    there = lambda k: bool(v.get(k)) and Path(v[k]).is_file()  # noqa: E731
+    return there("voice") or (there("lyric") and v.get("subs") != "off")
+
+
+def finish(m: dict, v: dict, dst: Path, s) -> None:
+    """The finished video with the full song and, if there are lyrics, the subtitles. The video of tela stays as it is."""
+    from . import ktv
     dst.parent.mkdir(parents=True, exist_ok=True)
-    r = _run([ffmpeg(s), "-y", "-v", "error", "-i", m["film"]["out"], "-i", song, "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy",
-              "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", str(dst)])
+    film, song = str(Path(m["film"]["out"]).resolve()), str(Path(v["song"]).resolve())
+    subs, picture, work, sub = v.get("subs") or "ktv", ["-c:v", "copy"], dst.parent, None
+    if subs != "off" and v.get("lyric") and Path(v["lyric"]).is_file():
+        info = core.probe_video(film, s)
+        lines = ktv.timed(v["lyric"], m["rests"], m["total"] / FPS)
+        if not lines:
+            raise core.JobError("err_mv_lyric")
+        work = core.DATA / "mv"
+        work.mkdir(parents=True, exist_ok=True)
+        sub = work / f"lyrics_{uuid.uuid4().hex[:8]}.ass"        # a plain name: no escaping inside the filter
+        sub.write_text(ktv.ass(lines, info["w"], info["h"], subs == "ktv"), encoding="utf-8")
+        picture = ["-vf", f"ass={sub.name}", "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p"]
+    r = _run([ffmpeg(s), "-y", "-v", "error", "-i", film, "-i", song, "-map", "0:v:0", "-map", "1:a:0", *picture,
+              "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", str(dst.resolve())], cwd=str(work))
+    if sub:
+        sub.unlink(missing_ok=True)
     if r.returncode or not dst.is_file():
+        dst.unlink(missing_ok=True)
         raise RuntimeError((r.stderr or b"").decode("utf-8", "replace")[-600:] or "ffmpeg")

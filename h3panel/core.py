@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261230.5"
+PANEL_VERSION = "20261230.6"
 import hashlib
 import json
 import os
@@ -776,7 +776,10 @@ MODES["mv"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
     {"key": "song", "type": "file", "kind": "audio"},
     {"key": "voice", "type": "file", "kind": "audio", "optional": True},
     {"key": "lyric", "type": "file", "kind": "lyric", "optional": True},
+    {"key": "subs", "type": "combo", "options": ["ktv", "plain", "off"], "default": "ktv"},
     {"key": "singer_note", "type": "text", "default": ""},
+    {"key": "prompt_mode", "type": "combo", "options": ["auto", "custom"], "default": "auto"},
+    {"key": "light", "type": "combo", "options": ["disco", "concert", "neon", "warm", "off"], "default": "disco"},
     {"key": "scene_note", "type": "text", "default": ""},
     dict(_REF["refmods"]), dict(_REF["refmod_strength"]),
     {"key": "singer_type", "type": "combo", "options": ["person", "animal"], "default": "person"},

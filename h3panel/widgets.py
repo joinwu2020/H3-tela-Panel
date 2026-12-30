@@ -738,7 +738,7 @@ class ModeForm(ttk.Frame):
         # get the room (open / closed is remembered per tab)
         adv_files = {"control", "controlnet", "dials", "prompt_refs", "extend", "dub_lock"}   # optional extras live in the fold too
         keep = lambda f: (f["type"] in ("files", "file") and f["key"] not in adv_files) \
-            or f["key"] in ("variant", "singer_note", "scene_note")  # noqa: E731  (swap / edit stays visible)
+            or f["key"] in ("variant", "subs", "singer_note", "prompt_mode", "light", "scene_note")  # noqa: E731  (swap / edit stays visible)
         if self.mode == "mv":
             adv_files.add("refmods")                   # keeps the segment list on the first screen
         mats = [f for f in self.spec["fields"] if keep(f)]
