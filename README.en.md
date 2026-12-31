@@ -144,6 +144,15 @@ Frame counts are rounded to the `17k+5` H3 needs (24 fps).
 
 **Viggle Remake** needs the `viggle_remake_swap_pruned_int8_convrot` / `viggle_remake_edit_pruned_int8_convrot` checkpoints ([Viggle/Viggle-Remake](https://huggingface.co/Viggle/Viggle-Remake)); the checkpoint follows when you switch between swap and edit. It always uses `--remake on`, euler, CFG 1 and the 6-step curve of each mode; the guide is sent reduced with `:0.28mp`; with 0 seconds the full length is read with ffprobe. In edit mode you can enter keyframe numbers (`--pins`) to anchor the picture.
 
+### Drama sample
+
+[![Drama sample](samples/drama/preview.jpg)](samples/drama)
+
+[`samples/drama`](samples/drama) is a script of 10 lines that is ready to run: lines and shots CSV, a voice for every line, 3 character pictures, the steps and the [finished film](samples/drama/result.mp4) (44 seconds). It covers a chapter title, narration with 1 to 3 characters, dialogue, inner monologue, a system notice and a change of place; use its CSV files as a pattern for your own script.
+
+1. In the "Drama" tab choose `lines.csv`, `shots.csv`, the voice folder `wave` and the character folder `roles`; leave the shot / background folder empty
+2. Press "① Read", then "Add to queue"; subtitles and the result file follow by themselves
+
 ### Multiple LoRAs
 
 - Chained in order (tela's `--lora` repeats); `--lora none` is sent first to clear tela's own default.
@@ -322,7 +331,6 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 - Drama: try a few selected lines first, or press "Add to queue" for all unfinished lines; after an interruption the same button goes on with what is missing. The shot of every line can be edited, and a line rendered again replaces its part when the episode is joined
 - Drama subtitles: generated clips carry none. Joining lets FFmpeg burn in the text of the CSV (chapter and system texts centred) and also saves an SRT; SRT only or none can be chosen. Background music can be added and is lowered while somebody speaks
 - MV and Drama: new "Final upscale" (RelayVSR / SeedVR2). The order is always generate, upscale, then burn in the subtitles, which are drawn for the upscaled size; Drama upscales clip by clip, skips finished ones and can be resumed
-- Drama sample ready to run in [`samples/drama`](samples/drama): lines and shots CSV with 10 lines, voices, character pictures and the finished film
 - MV: separate lists for characters and sets, several pictures each. Choose man / woman / animal behind a character (instead of the former singer type and note); the sets go on in the same count, and number N is `<Subject N>` and `<Picture N>` in every window. Give the windows of a set behind it (e.g. `1-8, 20`, empty = automatic); older setups are converted
 - MV: changing characters and sets: every window only gets the pictures it uses (tela `--ref picture:w0-2`), and the song is still one windowed run; in automatic mode the change happens at windows without singer
 - MV duets: the number of a character (`1:`, `2:`) or `M:`, `F:`, `Both:` at the start of a lyrics line changes the singer, and karaoke text is blue (men), pink (women), green (animals) or gold (both); the singer can also be set per window. Both singers in one picture is experimental

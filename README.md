@@ -144,6 +144,15 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 
 **Viggle Remake**：需要 `viggle_remake_swap_pruned_int8_convrot` / `viggle_remake_edit_pruned_int8_convrot` 主模型（[Viggle/Viggle-Remake](https://huggingface.co/Viggle/Viggle-Remake)），切換 swap / edit 時主模型會自動跟著換。固定 `--remake on`、euler、CFG 1、各自的 6 步曲線；引導影片以 `:0.28mp` 縮小送入；秒數填 0 會用 ffprobe 讀整段長度。edit 模式可填關鍵幀號（`--pins`）錨定畫面。serve 引擎下這些以請求的 `options` 送出（`remake=on` 等），與 H3-tela Studio 的做法相同。
 
+### 短劇範例
+
+[![短劇範例](samples/drama/preview.jpg)](samples/drama)
+
+[`samples/drama`](samples/drama) 是可直接跑的 10 句範例：台詞與分鏡 CSV、每句聲音、3 張人物圖，附步驟說明與[成品影片](samples/drama/result.mp4)（44 秒）。涵蓋章節、1～3 人旁白、對白、內心獨白、系統提示與換場景；寫自己的劇本時可照它的 CSV 格式。
+
+1. 「短劇」分頁選 `lines.csv`、`shots.csv`、聲音資料夾 `wave`、人物圖資料夾 `roles`，分鏡／背景圖資料夾留空
+2. 按「① 讀取專案」，再按「加入佇列」；跑完自動燒字幕並輸出成品
+
 ### 多個 LoRA
 
 - 依序串接（tela 的 `--lora` 可重複），每次先送 `--lora none` 清掉 tela 自己的預設。
@@ -334,7 +343,6 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 短劇可選取幾句先試，也可按「加入佇列」生成所有未完成的句子；中斷後再按會從未完成處接著跑；每一句的鏡頭描述都能手動修改，單句重做後合併時會自動替換
 - 短劇字幕：生成的影片不帶字幕；按「合併整集」時由 FFmpeg 用 CSV 台詞燒入（章節與系統提示置中），並另存 SRT，也可改為只存 SRT 或不加；可加背景音樂，有人聲時自動降低
 - MV 與短劇新增「成片放大」（RelayVSR / SeedVR2）：固定先生成、再放大、最後才燒字幕，字幕依放大後的尺寸繪製；短劇逐段放大，做過的略過，中斷可續
-- 附可直接跑的短劇範例 [`samples/drama`](samples/drama)：10 句台詞與分鏡 CSV、聲音、人物圖，另有成品影片
 - MV 素材分成「角色」與「場景」兩欄，都可放多張：角色後面指定男／女／動物（取代原本的歌手類型、歌手補充），場景接續同一串編號（男1、女2、動物3、景4、景5），每一窗固定對應 `<Subject N>`、`<Picture N>`；場景後面填用在哪幾窗（例：`1-8, 20`，留空＝自動輪換）；舊的設定自動轉換
 - MV 角色與場景切換：每一窗只送出該窗要用的圖（tela `--ref 圖:w0-2`），整首仍是同一條分窗指令；自動模式在空景窗換人、換景
 - MV 對唱：歌詞句首寫 `男1:`、`女2:`、`動物3:`（或只寫編號）、`男:`、`女:`、`合:` 自動換人，KTV 字幕依男藍、女粉、動物綠、合唱金色顯示；也可在表格逐窗指定。同框合唱為實驗功能
