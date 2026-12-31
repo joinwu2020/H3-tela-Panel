@@ -316,6 +316,11 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 
 ## Changelog
 
+### 20270101
+
+- New "Seam" option (tela `--window-blend`) in every tab with long-clip windows (text to video, multi-ref, Viggle swap / edit, MV, Drama): `auto` keeps what the tab used before; `warmup:steps:frames` with 4:5, 3:5, 2:5, 1:5 or your own values, fewer steps pass less from window to window; `average` passes nothing on, for long clips that drift towards the end
+- Drama: sizes are checked before joining; clips of another size are listed and, after a yes, deleted and rendered again in the common size, then the film is joined
+
 ### 20261231.3
 
 - Drama: system notices are now a frontal close-up with a locked camera, the panel of light is centered and as wide as the frame; a long text is made smaller to stay inside it

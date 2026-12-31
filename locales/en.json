@@ -753,7 +753,7 @@
   "h_mv_light": "disco | concert | laser | neon | retro (eighties) | festival (lanterns, confetti) | christmas | starry | aurora | sunset | moonlight | spotlight | arena | cyber | rain | snow | sakura | firefly | ocean | fireworks | warm (ballad) | candle | off = light of the scene picture. The light gets stronger in the loud parts of the song",
   "f_scene_note": "About the scene",
   "h_mv_scene_note": "Optional, e.g. dimmed light, a rotating mirror ball",
-  "h_mv_window": "Frames per window (5 / 6 / 12 / 15 s), overlap 22, warmup blend. 141 is tested for lip-sync; a change lays the list out again and keeps the actions at their time",
+  "h_mv_window": "Frames per window (5 / 6 / 12 / 15 s), overlap 22. 141 is tested for lip-sync; a change lays the list out again and keeps the actions at their time",
   "kind_lyric": "Lyrics",
   "mv_style": "Prompt / style",
   "mv_part": "(part {n} of the prompt)",
@@ -904,5 +904,15 @@
   "dr_cast_first": "{n} character pictures are missing. Put them into the folder:\n{dir}\n\n{names}\n\nThe file name is the name of the character, e.g. 楊凌.png. Then press \"① Read\".",
   "dr_cast_go": "Render the {n} lines whose characters are complete first? ({m} are skipped)",
   "h_drama_cast_dir": "One per character, named after it: 楊凌.png",
-  "dr_join_some": "③ Subtitles of selection again"
+  "dr_join_some": "③ Subtitles of selection again",
+  "dr_odd": "{n} clips have another size than the others ({size}) and cannot be joined:\n\n{names}",
+  "dr_odd_ask": "Delete them and render their {k} lines again in the same size?\nThe film is joined by itself afterwards.",
+  "dr_odd_stop": "{n} clips have another size, nothing was joined",
+  "f_seam": "Seam",
+  "h_ref_seam": "auto = warmup:4:5, average with a guide video. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
+  "h_mv_seam": "auto = warmup:4:5. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
+  "h_drama_seam": "auto = warmup:4:5. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
+  "err_seam": "\"Seam\" must be auto, average or warmup:steps:frames (e.g. warmup:2:5, at least 1 step, 5–22 frames)",
+  "h_t2v_seam": "auto = warmup:4:5. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
+  "h_remake_seam": "Only with windows. auto = average for a swap, warmup:4:5 for an edit. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)"
 }

@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261231.3"
+PANEL_VERSION = "20270101"
 import hashlib
 import json
 import os
@@ -689,6 +689,11 @@ MODES["ref"]["fields"].insert(1, {"key": "prompt_refs", "type": "files", "kind":
 # image ref sizing: auto (= match, ComfyUI ref_image_size="match") / max (short edge ≤ 2048) / explicit
 MODES["ref"]["fields"].append({"key": "pic_size", "type": "combo", "options": ["auto", "match", "max", "0.92mp", "0.5mp"],
                                "default": "auto"})
+# how windows meet: warmup carries a few frames from window to window first, average denoises all windows together from the start
+SEAMS = ["auto", "warmup:4:5", "warmup:3:5", "warmup:2:5", "warmup:1:5", "average"]
+for _k in ("t2v", "ref", "remake"):                            # every mode with windows; music video and drama copy it from ref
+    _f = MODES[_k]["fields"]
+    _f.insert([f["key"] for f in _f].index("window") + 1, {"key": "seam", "type": "combo", "options": SEAMS, "default": "auto", "editable": True})
 # ControlNet (MiniMax-H3 video, INT8 / BF16 DiT only; not with context windows)
 for _k in ("t2v", "fl", "ref"):
     MODES[_k]["fields"] += [
@@ -775,7 +780,7 @@ MODES["mv"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
     {"key": "light", "type": "combo", "options": ["disco", "concert", "laser", "neon", "retro", "festival", "christmas", "starry", "aurora", "sunset", "moonlight", "spotlight", "arena", "cyber", "rain", "snow", "sakura", "firefly", "ocean", "fireworks", "warm", "candle", "off"], "default": "disco"},
     {"key": "scene_note", "type": "text", "default": ""},
     dict(_REF["refmods"]), dict(_REF["refmod_strength"]),
-    dict(_REF["window"], options=["124", "141", "294", "362"], default="141"), dict(_REF["ratio"], options=VIDEO_RATIOS, default="9:16"), dict(_REF["side"], default="544"),
+    dict(_REF["window"], options=["124", "141", "294", "362"], default="141"), dict(_REF["seam"]), dict(_REF["ratio"], options=VIDEO_RATIOS, default="9:16"), dict(_REF["side"], default="544"),
     dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
     dict(_REF["pic_size"]),
 ]}
@@ -796,7 +801,7 @@ MODES["drama"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
     {"key": "tail", "type": "float", "default": 0.3, "min": 0, "max": 5},
     {"key": "min_sec", "type": "float", "default": 2.0, "min": 0.5, "max": 15},
     dict(_REF["ratio"], options=["auto", *VIDEO_RATIOS], default="auto"), dict(_REF["side"], default="544"),
-    dict(_REF["window"]), dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
+    dict(_REF["window"]), dict(_REF["seam"]), dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
     dict(_REF["pic_size"]),
 ]}
 PRESETS["drama"] = [dict(p) for p in PRESETS["ref"]]
@@ -1140,6 +1145,17 @@ def build_plan(*a, **k) -> dict[str, Any]:
     return plan
 
 
+def seam_of(v: dict, auto: str = "warmup:4:5") -> str:
+    """--window-blend: average, or warmup:<steps one after the other>:<frames carried over, 5 … overlap>. `auto`: what the mode uses by itself."""
+    x = str(v.get("seam") or "").strip().lower()
+    if x in ("", "auto"):
+        return auto
+    m = re.fullmatch(r"warmup(?::(\d+))?(?::(\d+))?", x)
+    if x != "average" and not (m and int(m[1] or 4) >= 1 and 5 <= int(m[2] or 5) <= 22):
+        raise JobError("err_seam")
+    return x if x == "average" else f"warmup:{int(m[1] or 4)}:{int(m[2] or 5)}"
+
+
 def _short_warmup(req: dict) -> None:
     """warmup:4 on a 4-step schedule leaves no blended tail: tela docs use warmup:2:5 there."""
     if req.get("window_blend") != "warmup:4:5":
@@ -1355,7 +1371,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         if win:
             # edit invents content the guide does not have → sequential warm-up carries it over the seams;
             # swap follows the guide closely → tela's own default for guided clips
-            req.update(window_frames=win, window_overlap=22, window_blend="warmup:4:5" if edit else "average")
+            req.update(window_frames=win, window_overlap=22, window_blend=seam_of(v, "warmup:4:5" if edit else "average"))
         if pins and win:
             opts += ["pins=" + ",".join(pins), "keyframe-until=0"]      # > 0 is refused with windows
         elif pins:
@@ -1433,7 +1449,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
             guided = mode == "ref" and bool(v.get("video"))
             # official tela long-video recipes: overlap 22; warmup:4:5 (0-history samplers) or average for guided swaps
             req.update(window_frames=int(win), window_overlap=22, cfg=1.0,
-                       window_blend="average" if guided else "warmup:4:5")
+                       window_blend=seam_of(v, "average" if guided else "warmup:4:5"))
         if frames > 651 and "window_frames" not in req and not spec.get("dub"):
             raise JobError("err_need_window")          # one pass above ~27 s does not fit; tela long video = windows
         if v.get("control") or v.get("controlnet"):

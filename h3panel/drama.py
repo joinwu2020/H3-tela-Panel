@@ -335,6 +335,28 @@ def not_upscaled(d: dict, clips: dict, spec: str) -> list[str]:
     return out
 
 
+def odd_clips(lines: list[dict], clips: dict, s) -> tuple[str, dict[str, str], dict]:
+    """(size of most frames, {clip of another size: its size}, settings that give the common size)."""
+    files = Counter(clips[x["label"]] for x in lines if clips.get(x["label"]))
+    with ThreadPoolExecutor(8) as pool:
+        size = dict(zip(files, pool.map(lambda p: "{w}x{h}".format(**core.probe_video(p, s)), files)))
+    votes = Counter()
+    for p, n in files.items():
+        votes[size[p]] += n
+    best = votes.most_common(1)[0][0]
+    odd = {p: z for p, z in size.items() if z != best}
+    keys, same = ("ratio", "side", "latent_up", "latent_scale", "latent_denoise"), {}
+    if odd:
+        for p in files:                                        # what was set for a clip of the right size
+            old = (core.load_json(Path(p).with_suffix(".meta.json"), None) or {}).get("params") or {}
+            if size[p] == best and old.get("ratio") and old.get("side"):
+                same = {k: old[k] for k in keys if k in old}
+                break
+        else:
+            same = next(({"ratio": r, "side": z, "latent_up": "off"} for r in core.VIDEO_RATIOS for z in core.SIDES if core.video_size(r, int(z)) == best), {})
+    return best, odd, same
+
+
 def join(d: dict, v: dict, clips: dict, dst: Path, s, note=lambda k: None) -> dict:
     """All finished lines in the order of the script, cut to cut, under the original voices. → {"n", "missing", "frames"}"""
     lines = [x for x in d["lines"] if clips.get(x["label"])]
@@ -349,9 +371,9 @@ def join(d: dict, v: dict, clips: dict, dst: Path, s, note=lambda k: None) -> di
         info = dict(zip(files, pool.map(lambda p: (core.probe_video(seen[p], s), core.count_frames(seen[p], s), spans(p)), files)))
     sizes = Counter((i["w"], i["h"]) for i, _, _ in info.values())
     w, h = sizes.most_common(1)[0][0]
-    odd = [Path(p).stem for p, (i, _, _) in info.items() if (i["w"], i["h"]) != (w, h)]
-    if odd:
-        raise RuntimeError("size: " + ", ".join(odd[:12]))
+    odd = [f"{Path(p).stem} {i['w']}x{i['h']}" for p, (i, _, _) in info.items() if (i["w"], i["h"]) != (w, h)]
+    if odd:                                                    # the panel asks before it comes to this, see odd_clips
+        raise RuntimeError(f"{w}x{h} ≠ " + ", ".join(odd[:12]))
     rate, at, subs, pieces = 44100, 0, [], []                  # pieces: [clip, first frame, frames]
     sound = work / "voices.wav"
     with wave.open(str(sound), "wb") as out:

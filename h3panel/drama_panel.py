@@ -53,6 +53,7 @@ class DramaPanel(ttk.Frame):
         self.clips: dict[str, str] = {}                        # label → finished clip
         self.state: dict[str, str] = {}                        # label → wait / run / bad
         self.busy, self._filling, self._i, self._later, self._scan, self._last = False, False, -1, None, 0, 0.0
+        self._joining = False                                  # a film is being checked or joined; sending lines goes on meanwhile
         self._films: list[dict] = []                           # films to make, one after the other
         self._batches: list[dict] = []                         # lines sent together: their film follows by itself
         self._ups: dict | None = None                          # clips being upscaled before the film is joined
@@ -285,10 +286,11 @@ class DramaPanel(ttk.Frame):
             open_path(self.clips[self.lines()[self._i]["label"]])
 
     # ---- rendering
-    def units(self, some: list[int], picked: bool = True) -> list[list[int]]:
+    def units(self, some: list[int], picked: bool = True, v: dict | None = None) -> list[list[int]]:
         """What becomes one clip each: neighbouring lines of a place, or every line."""
+        v = v or self.form.values()
         some = [n for n in some if len(some) == 1 or not drama.lacks(self.lines()[n], self.d["cast"])]
-        return drama_chain.groups(self.d, some, self.form.values(), picked) if drama_chain.is_on(self.form.values()) else [[n] for n in some]
+        return drama_chain.groups(self.d, some, v, picked) if drama_chain.is_on(v) else [[n] for n in some]
 
     def job(self, unit: list[int]) -> dict:
         return self._job(self.d, unit, self.form.values(), self.own, self.own_shot)
@@ -305,7 +307,7 @@ class DramaPanel(ttk.Frame):
         """Every line that is complete, not finished and not waiting: goes on where the last session stopped."""
         self._send([n for n, x in enumerate(self.lines()) if x["label"] not in self.clips and drama.lacks(x, self.d["cast"]) != "voice"], False)
 
-    def _send(self, some: list[int], picked: bool = True) -> None:
+    def _send(self, some: list[int], picked: bool = True, v: dict | None = None, film: dict | None = None, drop: list[str] | None = None) -> None:
         if self.busy or time.time() - self._last < 1:
             return None
         if not self.lines():
@@ -313,7 +315,7 @@ class DramaPanel(ttk.Frame):
         some = [n for n in some if self.state.get(self.lines()[n]["label"]) not in ("wait", "run")]
         if not some:
             return self.say("dr_all_done", GREEN)
-        d, v, own, own_shot, s = self.d, self.form.values(), dict(self.own), dict(self.own_shot), self.app.settings
+        d, v, own, own_shot, s = self.d, v or self.form.values(), dict(self.own), dict(self.own_shot), self.app.settings
         nobody = drama.absent([d["lines"][n] for n in some], d["cast"])
         if nobody:                                             # said before anything is rendered
             full = [n for n in some if not drama.lacks(d["lines"][n], d["cast"])]
@@ -324,11 +326,13 @@ class DramaPanel(ttk.Frame):
             if not messagebox.askyesno(self.t("tab_drama"), text + "\n\n" + self.t("dr_cast_go", n=len(full), m=len(some) - len(full)), parent=self):
                 return None
             some = full
-        units = self.units(some, picked)
+        units = self.units(some, picked, v)
         if not units:
             return self.say("dr_all_done", GREEN)
         batch = {"wait": set(), "done": set(), "open": True, "v": v, "whole": not picked, "dir": str(drama.out_dir(v)),
                  "lines": d["lines"] if not picked else [d["lines"][n] for n in some]}
+        if film:                                               # clips made anew for a film that waits for them
+            batch.update(lines=film["lines"], whole=film["whole"], film=True, drop=drop or [], v={**film["v"]})
         self._batches.append(batch)
         self.busy, self._last = True, time.time()
         v["ratio"] = drama.ratio_of(v, d["lines"], s)          # once for all of them
@@ -377,6 +381,15 @@ class DramaPanel(ttk.Frame):
             self.form._err(err)
         if n:
             self.say("dr_sent", n=n)
+        if n and err is None and batch.get("drop"):            # only now: everything that replaces them is in the queue
+            for p in batch["drop"]:
+                for q in (Path(p), Path(p).with_suffix(".json"), Path(p).with_suffix(".meta.json"), Path(p).with_suffix(".txt")):
+                    try:
+                        q.unlink(missing_ok=True)
+                    except OSError as e:                       # open in a player: the newer clip counts anyway
+                        self.form._err(e)
+            self.clips = drama.takes(Path(batch["dir"]))
+            self.refresh()
         self._batch_done(batch)
         self._next()
 
@@ -432,13 +445,35 @@ class DramaPanel(ttk.Frame):
 
     def _next(self) -> None:
         """One film after the other."""
-        if self.busy or self._ups or not self._films:
+        if self.busy or self._joining or self._ups or not self._films:
             return None
         f = self._films.pop(0)
-        v, clips = f["v"], drama.takes(drama.out_dir(f["v"]))
+        clips = drama.takes(drama.out_dir(f["v"]))
         f["lines"] = [x for x in f["lines"] if x["label"] in clips]
         if not f["lines"]:
             return self._next()
+        self._joining = True                                   # clips of different sizes cannot be joined: ask before any work
+
+        def work() -> None:
+            res = err = None
+            try:
+                res = drama.odd_clips(f["lines"], clips, self.app.settings)
+            except Exception as e:  # noqa: BLE001
+                err = e
+            self.app.call_soon(lambda: self._checked(f, clips, res, err))
+        threading.Thread(target=work, daemon=True).start()
+        return None
+
+    def _checked(self, f: dict, clips: dict, res, err) -> None:
+        self._joining = False
+        if err is not None:
+            self.form._err(err)
+            return self._next()
+        best, odd, same = res
+        if odd:
+            self._again(f, clips, best, odd, same)
+            return self._next()
+        v = f["v"]
         try:
             need = drama.not_upscaled(f, clips, v["final_up"])
             if need:
@@ -447,6 +482,22 @@ class DramaPanel(ttk.Frame):
             self.form._err(e)
             return self._next()
         return self._join(f, clips)
+
+    def _again(self, f: dict, clips: dict, best: str, odd: dict, same: dict) -> None:
+        """Say which clips have another size; after a yes they are deleted and rendered like the others, then the film follows."""
+        names = "\n".join(f"{Path(p).name}　{z}" for p, z in list(odd.items())[:15]) + ("\n…" if len(odd) > 15 else "")
+        text = self.t("dr_odd", n=len(odd), size=best, names=names)
+        self.say("dr_odd_stop", RED, n=len(odd))
+        here = drama.out_dir(self.form.values()) == drama.out_dir(f["v"])
+        some = [n for n, x in enumerate(self.lines()) if clips.get(x["label"]) in odd] if here else []
+        nobody = drama.absent([self.lines()[n] for n in some], self.d["cast"])
+        if not some or not same or nobody or any(drama.lacks(self.lines()[n], self.d["cast"]) for n in some):
+            more = self.t("dr_no_cast", n=len(nobody), names="、".join(q + ".png" for q in nobody)) if nobody else ""
+            messagebox.showwarning(self.t("tab_drama"), (text + "\n\n" + more).strip(), parent=self)
+            return
+        if messagebox.askyesno(self.t("tab_drama"), text + "\n\n" + self.t("dr_odd_ask", k=len(some)), icon="warning", parent=self):
+            self._last = 0
+            self._send(some, False, {**self.form.values(), **same}, f, list(odd))
 
     def _upscale(self, need: list[str], f: dict) -> None:
         spec = f["v"]["final_up"]
@@ -479,20 +530,20 @@ class DramaPanel(ttk.Frame):
         first, last = (x["label"].split("_")[0] for x in (lines[0], lines[-1]))
         part = "" if f["whole"] else f"_{first}" + (f"-{last}" if last != first else "")
         dst = folder / f"{folder.name}{part}_{time.strftime('%m%d_%H%M%S')}.mp4"
-        self.busy = True
+        self._joining = True
         self.say("dr_joining", i=0, n=len(lines))
 
         def work() -> None:
             res = err = None
             try:
-                res = drama.join(f, v, clips, dst, s, lambda k: self.app.call_soon(lambda: self.busy and self.say("dr_joining", i=k + 1, n=len(lines))))
+                res = drama.join(f, v, clips, dst, s, lambda k: self.app.call_soon(lambda: self._joining and not self.busy and self.say("dr_joining", i=k + 1, n=len(lines))))
             except Exception as e:  # noqa: BLE001
                 err = e
             self.app.call_soon(lambda: self._joined(res, dst, err))
         threading.Thread(target=work, daemon=True).start()
 
     def _joined(self, res, dst: Path, err) -> None:
-        self.busy = False
+        self._joining = False
         if err is not None:
             self.say("dr_hint", GREY)
             self.form._err(err)
@@ -519,7 +570,7 @@ class DramaPanel(ttk.Frame):
         v = b["v"]
         if not b["done"]:
             return
-        lines = b["lines"] if b["whole"] else [x for x in b["lines"] if x["label"] in b["done"]]
+        lines = b["lines"] if b["whole"] or b.get("film") else [x for x in b["lines"] if x["label"] in b["done"]]
         clips = drama.takes(drama.out_dir(v))
         plain = v["drama_subs"] == "off" and v["final_up"] == "off" and not v.get("bgm")
         if plain and len({clips.get(x["label"]) for x in lines}) == 1:

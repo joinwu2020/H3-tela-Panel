@@ -753,7 +753,7 @@
   "h_mv_light": "disco 镜球｜concert 演唱会光束｜laser 激光｜neon 霓虹｜retro 80 年代复古｜festival 灯笼彩纸｜christmas 圣诞｜starry 星空｜aurora 极光｜sunset 夕阳｜moonlight 月光｜spotlight 聚光灯｜arena 体育馆灯海｜cyber 赛博｜rain 雨夜｜snow 雪夜｜sakura 樱花｜firefly 萤火虫｜ocean 海底｜fireworks 烟火｜warm 暖光抒情｜candle 烛光｜off 照场景图。歌曲大声的段落灯光自动加强",
   "f_scene_note": "场景补充",
   "h_mv_scene_note": "选填，例：dimmed light, a rotating mirror ball",
-  "h_mv_window": "每窗帧数：124 / 141 / 294 / 362（约 5 / 6 / 12 / 15 秒），重叠 22、warmup 融合。141 已实测对嘴可用；改了会自动重排，动作保留在原时间",
+  "h_mv_window": "每窗帧数：124 / 141 / 294 / 362（约 5 / 6 / 12 / 15 秒），重叠 22。141 已实测对嘴可用；改了会自动重排，动作保留在原时间",
   "kind_lyric": "歌词",
   "mv_style": "提示词 / 风格",
   "mv_part": "（提示词第 {n} 段）",
@@ -904,5 +904,15 @@
   "dr_cast_first": "缺 {n} 张人物图，请放进人物图资料夹：\n{dir}\n\n{names}\n\n档名就是角色名，例如 杨凌.png。放好后按「① 读取专案」。",
   "dr_cast_go": "要先生成人物图齐全的 {n} 句吗？（略过 {m} 句）",
   "h_drama_cast_dir": "每位角色一张，档名＝角色名，例如 杨凌.png",
-  "dr_join_some": "③ 重烧选取字幕"
+  "dr_join_some": "③ 重烧选取字幕",
+  "dr_odd": "有 {n} 段视频的尺寸和其他段（{size}）不同，无法合并：\n\n{names}",
+  "dr_odd_ask": "是否删除这几段，并用 {k} 句台词以相同尺寸重新生成？\n完成后会自动合并。",
+  "dr_odd_stop": "有 {n} 段视频尺寸不同，尚未合并",
+  "f_seam": "接缝",
+  "h_ref_seam": "auto＝warmup:4:5，有引导视频时 average。步数越少，逐窗传递越少、越不会累积走样，但接缝较明显；average＝完全不逐窗传递。可自行输入 warmup:步数:带入帧数（5～22）",
+  "h_mv_seam": "auto＝warmup:4:5。步数越少，逐窗传递越少、越不会累积走样，但接缝较明显；average＝完全不逐窗传递。可自行输入 warmup:步数:带入帧数（5～22）",
+  "h_drama_seam": "auto＝warmup:4:5。步数越少，逐窗传递越少、越不会累积走样，但接缝较明显；average＝完全不逐窗传递。可自行输入 warmup:步数:带入帧数（5～22）",
+  "err_seam": "「接缝」请填 auto、average 或 warmup:步数:带入帧数（例 warmup:2:5，步数至少 1，帧数 5～22）",
+  "h_t2v_seam": "auto＝warmup:4:5。步数越少，逐窗传递越少、越不会累积走样，但接缝较明显；average＝完全不逐窗传递。可自行输入 warmup:步数:带入帧数（5～22）",
+  "h_remake_seam": "分窗时才有作用。auto＝换人用 average、编辑用 warmup:4:5。步数越少，逐窗传递越少、越不会累积走样，但接缝较明显；average＝完全不逐窗传递。可自行输入 warmup:步数:带入帧数（5～22）"
 }
