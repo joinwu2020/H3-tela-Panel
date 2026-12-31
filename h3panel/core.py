@@ -174,7 +174,7 @@ K8 = "1.0,0.976744,0.947368,0.909091,0.857143,0.782609,0.666667,0.461538,0.0"
 K6 = "1.0,0.972973,0.923077,0.8,0.571429,0.333333,0.0"
 K25 = ("1.0,0.986,0.972,0.957,0.940,0.923,0.905,0.885,0.864,0.842,0.818,0.792,0.765,0.735,0.702,0.667,"
        "0.628,0.585,0.538,0.486,0.429,0.364,0.290,0.207,0.111,0.0")
-# Viggle Remake 6-step curves (from Tela H3 Studio): swap = replace the person, edit = edit the video
+# Viggle Remake 6-step curves (tela preset viggle-remake and skills/tela/models/minimax-h3.md): swap = replace the person, edit = edit the video
 K_REMAKE_SWAP = "1.0,0.990476,0.965243,0.923077,0.8,0.631579,0.0"
 K_REMAKE_EDIT = "1.0,0.983607,0.96,0.923077,0.857143,0.705882,0.0"
 TURBO_FL = "minimax_h3_fl2v_turbo_8step_v1.0_768p_comfyui_bf16.safetensors"

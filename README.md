@@ -598,7 +598,8 @@ Bug 修正
 - **tela** 屬 [sfumato-ai](https://github.com/sfumato-ai/tela)，採 Business Source License 1.1：個人非商業使用，以及營收與募資低於 100 萬美元者可免費使用，超過者需向其取得商業授權。本 repo 不散布 tela 執行檔，也不包含它的文件；提示詞優化用到的 [tela 指南](https://github.com/sfumato-ai/tela/tree/main/skills/tela)在需要時才從官方 GitHub 下載到 `data/guides/`。
 - **T8 提示詞節點** 屬 [T8mars](https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8)（All rights reserved）；本 repo 不包含、也不散布節點的任何程式碼或模板，請自行安裝並遵守其條款。
 - **MiniMax-H3** 模型權重依各自發佈者的授權使用。
-- **Viggle 換人 / 編輯、RefMod、即時預覽** 的流程參考自 panxxpan《[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/)》v0.4.8：引導影片 FFmpeg 裁切與 24 fps 對齊、`--remake on` 與 swap / edit knots、`--pins` / `--keyframe-until`、輸出尺寸階梯、換人時讓視覺 LLM 先分析「影片裡要被換掉的人」與「參考圖要換成的角色」、`tela refmod` 編譯、`--preview on` 預覽畫面。H3 Panel 為獨立實作（Tkinter），不包含 Tela-H3-Studio 的程式碼與提示詞文字；該專案有自己的授權（禁止轉售），功能與使用心得請以原專案為準。
+- **生成流程與參數以 tela 主程式的 CLI 為準**：Pika 6 步、Turbo 8 步、AnyFlow 2.0、Viggle Remake（`--remake on`、swap / edit knots、`--pins`、`--keyframe-until 0.9`）、分窗（`--window-overlap 22`、`warmup:4:5` / `average`）、`tela refmod`、`--preview` 都採用 [tela 官方](https://github.com/sfumato-ai/tela)文件與 preset 的數值。
+- 以下是面板在 tela 之外加上的部分，參考自 panxxpan《[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/)》：Viggle 引導影片先用 FFmpeg 裁切並轉 24 fps、片尾補幀、換人前由視覺 LLM 分析原片與參考圖、影片尺寸表、二採放大的步數分配表、`czx15` 採樣曲線。尺寸表、步數表與曲線的數值與它相同，其餘為獨立實作（Tkinter），不包含它的提示詞文字；該專案有自己的授權（禁止轉售）。
 - 採樣預設（Turbo 8 步 sigma、Pika 6 步、幀數規則）參考自 FX-FeiHou《[H3-tela Studio](https://github.com/FX-FeiHou/H3-tela-Studio)》。
 - ComfyUI 替身載入 T8 節點的方式，沿用 T8 Prompt Studio 的做法。
 
