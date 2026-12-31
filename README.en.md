@@ -319,14 +319,9 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 ### 20261231.3
 
 - Drama: system notices are now a frontal close-up with a locked camera, the panel of light is centered and as wide as the frame; a long text is made smaller to stay inside it
-
-### 20261231.2
-
 - Drama: when the clips are finished, upscaling, subtitles and the result file follow by themselves, for selected lines and the whole script alike; the file of a selection carries the numbers of its lines
 - Drama: "③ Subtitles of selection again" and "④ Join everything again" make the result anew after a change of the text or the subtitle setting, nothing is rendered twice
 - MV: try-outs of a few windows get the lyrics of their part of the song as well
-
-### 20261231
 - New "Drama" tab: choose the lines CSV (label, tone, text), the shots CSV (label, picture description, characters) and the folders of shot pictures, voices and character pictures. Files are matched by their `number_character` name; the voice of every line drives the picture
 - Drama rendering `scene`: neighbouring lines become one clip in a single windowed command, and one character speaking several lines in a row stays in one unbroken shot. Selected neighbouring lines always become one clip; the whole script is divided by "Longest clip"; every window only gets the character and background pictures it uses; `line`: one clip per line, the narrator starts from the shot picture
 - Drama character pictures are named `<character>.png`; missing ones are listed when the project is read and again before anything is rendered
