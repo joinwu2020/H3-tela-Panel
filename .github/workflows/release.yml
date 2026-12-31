@@ -4,7 +4,7 @@
 #   1. Actions → "Release" → Run workflow   (uses PANEL_VERSION from h3panel/core.py as the tag, e.g. 20261211)
 #   2. push a tag yourself:  git tag 20261211 && git push origin 20261211
 #
-# It zips the repo (folder H3Panel/), takes the "### <version>" section of README.md as the release notes,
+# It zips the repo (folder H3Panel/), takes the "### <version>" sections of README.md and README.en.md as the release notes (Chinese, then English),
 # and creates the release with H3Panel-<version>.zip attached.
 name: Release
 
@@ -56,7 +56,14 @@ jobs:
                    "3. 從 [tela Releases](https://github.com/sfumato-ai/tela/releases) 下載 tela，放到 `tela\\bin\\`\n"
                    "4. 執行 `啟動H3Panel.bat`\n\n舊版升級：解壓覆蓋即可，`data\\`（設定、已存設定、歷史紀錄）不會被覆蓋。\n\n"
                    "流程參考：[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/) v0.4.8" % ver)
-          open("notes.md", "w", encoding="utf-8").write("## 更新內容\n\n" + body + "\n")
+          e = open("README.en.md", encoding="utf-8").read()
+          m = re.search(rf"^### {re.escape(ver)}\s*\n(.*?)(?=^### |^## |\Z)", e, re.S | re.M)
+          english = m.group(1).strip() if m else "(no notes for this version in README.en.md)"
+          english += ("\n\n## Installation\n\n1. Download `H3Panel-%s.zip` below and unpack it\n2. Run `安裝環境.bat` once (sets up Python)\n"
+                      "3. Get tela from [tela Releases](https://github.com/sfumato-ai/tela/releases) and put it into `tela\\bin\\`\n"
+                      "4. Start `啟動H3Panel.bat`; for English set Settings → Language to `en` and restart\n\n"
+                      "Upgrading: unpack over the old version; `data\\` (settings, saved setups, history) is kept." % ver)
+          open("notes.md", "w", encoding="utf-8").write("## 更新內容\n\n" + body + "\n\n---\n\n## What's new\n\n" + english + "\n")
           PY
 
       - name: Zip

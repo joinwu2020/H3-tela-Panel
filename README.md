@@ -1,5 +1,7 @@
 # H3 Panel 2026-12-30.6 MV
 
+**繁體中文** | [English](README.en.md)
+
 **直接驅動 [tela](https://github.com/sfumato-ai/tela) 的 MiniMax-H3 桌面控制台（Python + Tkinter）**
 
 不開 ComfyUI、不開網頁。一個視窗完成 生圖 / 文生影片 / 首尾幀 / 多參考換人，模型常駐批次出片，並可用 [T8 提示詞節點](https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8) 搭配本地 llama.cpp（支援 Qwen4-35B-A3B）一鍵優化提示詞。
@@ -35,7 +37,7 @@
 | **四種生成模式** | 生圖（H3-Image，可多張參考圖）、文生影片（T2VA）、首尾幀（I2VA / L2VA / FL2VA）、多參考 / 換人（Ref2VA） |
 | **MV 對嘴** | 整首歌用 tela 固定窗長一次生成，每一窗可各自設定鏡頭與動作，窗與窗由 tela 融合 |
 | **多個 LoRA** | 任意數量依序串接，強度不設限（可負值，適用滑桿類 LoRA），模式 auto / fold / branch / ref |
-| **提示詞優化** | 一鍵把簡短描述＋參考圖交給 T8 節點，改寫成 H3 格式後放回；支援 OpenAI 相容 API 或本地 llama.cpp |
+| **提示詞優化** | 一鍵把簡短描述＋參考圖交給 T8 節點，改寫成 H3 格式後放回；支援 OpenAI 相容 API（本機或線上） |
 | **已存設定** | 每個分頁可把整組表單（提示詞、素材、模型、LoRA、尺寸）存成名稱，一鍵叫回 |
 | **素材原地使用** | 指定素材資料夾，檔案不複製、不產生重複的 input；中文路徑自動處理 |
 | **佇列與歷史** | 依序執行、即時日誌、取消、失敗原因（含 tela 最後輸出）、再跑一次、載回表單 |
@@ -79,7 +81,7 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 
 ### 5. Qwen4-35B-A3B GGUF（建議的本地提示詞模型）
 
-把 GGUF 主檔與對應的 `mmproj`（看參考圖需要）放到 `ComfyUI/models/LLM/`。建議的 llama-server 參數見[下方](#qwen4-35b-a3b-建議設定)。
+把 GGUF 主檔與對應的 `mmproj`（看參考圖需要）放到 `ComfyUI/models/LLM/`。建議設定見[下方](#qwen4-35b-a3b-建議設定)。
 
 ---
 
@@ -121,7 +123,7 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 ### 生成分頁
 
 1. （選用）「已存設定」下拉選單載入常用組合。
-2. 選主模型、採樣預設（Turbo 8 步 / Pika 6 步 / 標準 25 步 / tela 預設）。
+2. 選主模型、採樣預設。
 3. 加 LoRA：「＋ 加入 LoRA」可加多個，↑ 調整順序。
 4. 放素材：拖曳到清單或按「加入」。參考圖依序對應 `<Picture 1>`、`<Picture 2>`…
 5. 寫提示詞（可按「優化提示詞」由 T8 改寫）。
@@ -186,34 +188,23 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 | 首尾幀 | MiniMax H3（依放了哪幾張自動選 I2VA / L2VA / FL2VA） | 首幀、尾幀 |
 | 多參考 / 換人 | MiniMax H3（Ref2VA） | 參考圖（最多 9 張） |
 
-設定在「設定 → 提示詞優化（T8 節點）」：
+設定在「T8 提示詞 → ⚙ T8 設定」：
 
 | 欄位 | 說明 |
 |---|---|
 | T8 節點資料夾 | 留空 = 由模型資料夾推算 `ComfyUI/custom_nodes/comfyui-minimax-h3-prompt-enhancer-T8` |
-| LLM 來源 | `api`：OpenAI 相容網址（LM Studio、llama-server…）；`local`：節點內建本地 GGUF，由節點自己啟動 llama-server，用完自動卸載 |
-| API 網址 / 模型名稱 / Key | api 模式；本機服務 Key 可留空 |
-| 額外請求參數 | api 模式；JSON，合併進每次請求 |
-| llama-server | local 模式；`llama-server.exe` 或其資料夾 |
-| 本地 GGUF / mmproj | local 模式；`models/LLM` 裡的檔案 |
-| llama-server 額外參數 | local 模式；接在節點的固定參數後面，同名參數以這裡為準 |
+| API 網址 | 任何 OpenAI 相容網址（自動補 `/chat/completions`）：llama_on_demand、llama-server、LM Studio，或線上的 GPT / Gemini / Claude |
+| API 模型名稱 / Key | 線上 API 必填；本機服務 Key 可留空 |
+| 額外請求參數 | JSON，合併進每次請求 |
 | 輸出語言 / 改寫幅度 | 中文 / English；strict / balanced / creative |
 
 按「**測試 T8 節點**」確認有找到節點。
 
 ### Qwen4-35B-A3B 建議設定
 
-**local 模式（節點自己啟動 llama-server）**
+**用內附的 llama_on_demand 外掛（建議）**：在 T8 設定按「使用 llama_on_demand 外掛」，自動填入 `http://127.0.0.1:1235/v1`；在外掛的設定頁選 llama-server、GGUF 與 mmproj。有請求才啟動 llama-server，用完關閉，把顯存留給 tela。
 
-```
-LLM 來源               local
-llama-server           C:\llama.cpp\llama-server.exe
-本地 GGUF              （models/LLM 裡的 Qwen4-35B-A3B GGUF）
-mmproj                 （對應的 mmproj，看參考圖需要）
-llama-server 額外參數   -ot per_layer_token_embd=CPU --fit on
-```
-
-**api 模式（自己開的 llama-server、LM Studio 等）**
+**自己開的 llama-server、LM Studio 等**
 
 ```
 API 網址        http://127.0.0.1:8080/v1/chat/completions
@@ -223,7 +214,7 @@ API 模型名稱    （服務上的模型名稱）
 
 `reasoning_effort: off` 關閉思考，回應更快、不會把思考內容混進提示詞。
 
-> 本地 LLM 與 tela 共用同一張 GPU。local 模式用完即卸載；api 模式若自己常駐 llama-server，請注意兩邊的顯存總和。
+> 本地 LLM 與 tela 共用同一張 GPU。若自己常駐 llama-server，請注意兩邊的顯存總和。
 
 ---
 
@@ -309,9 +300,6 @@ tela v0.5.18 起 serve 預設關閉舊介面。本程式會先看 `tela serve --
 
 **`No mapping for the Unicode character exists in the target multi-byte code page`**
 tela 在沒有主控台時改用系統字碼頁（Big5）輸出而失敗。本程式啟動時會建立一個隱藏的 UTF-8 主控台給 tela 使用（開啟時可能有黑色小視窗一閃而過），doctor 仍失敗時再改經 `chcp 65001` 執行。
-
-**`Failed to load shared library ... llama_cpp\lib\llama.dll`**
-local 模式沒有設定 llama-server 時，T8 節點會退回使用 `llama-cpp-python`，而它常常安裝不完整。本程式已停用這個備援，請在設定填 llama-server 路徑；不需要的話可 `pip uninstall llama-cpp-python`。
 
 **找到主模型 0 個**
 確認模型資料夾是 ComfyUI 的 `models`（裡面有 `diffusion_models`）；按「檢查環境」會顯示偵測到的位置。主模型需大於 5 GB。
