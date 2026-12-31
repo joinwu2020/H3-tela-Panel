@@ -18,3 +18,6 @@ plugins/cuda/
 plugins/ffmpeg/
 plugins/*.exe
 plugins/*.dll
+# made by running the sample
+samples/drama/video/
+samples/drama/drama_*
