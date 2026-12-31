@@ -371,13 +371,12 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 - Queue: "▲ Up" / "▼ Down" move waiting jobs, several at once if selected (the running one stays)
 
 ### 20261229.2
+
 - View sheets: new default "(none) ordinary image", which removes the template from the prompt and restores ratio and size
 - View sheets: new "360° surroundings": front, right, back and left from one standpoint plus a view from above (7 views add front left and front right)
 - The large picture of every sheet is now the front view (weapons: full side view, scenes: the whole scene)
 - Right-click a view → select a detail by dragging a rectangle, then crop it or redraw it as a sharp close-up
 - Image and Ideogram tabs accept any ratio (21:9, 2.35:1…) or pixels (1920x1080); the sheet's shape accepts custom ratios too
-
-### 20261229.1
 - View sheets in three steps: ① queue all sheets (one, or a list of "name, description") ② preview them and adjust single views ③ build the RefMods once you are happy (one or all)
 - The Image tab remembers the step count of each checkpoint
 - Sheets, single views and RefMod previews go to `Temp` in the panel folder with names starting with `temp_`; "Clear Temp" deletes only those and never touches finished RefMods
@@ -386,8 +385,6 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 - New style choice (follow the reference, anime, 3D donghua, cartoon, ink, game CG, cyberpunk, tech, realistic), colours, and shape (auto / wide / square / tall)
 - Mecha and people: right-click "crop to upper body"
 - "Clear prompt" on all generation tabs
-
-### 20261229
 - Image tab: one-click multi-view RefMod: describe the character, give a name, choose 2 / 4 / 8 / 16 MP; the sheet is generated, cut and built into a RefMod
 - Separate templates for people, animals, birds, props, chests, vehicles, weapons and scenes; all except people can use reference pictures, while people are designed as original characters from the text
 - Read the prompt embedded in ComfyUI, A1111 and tela pictures
@@ -396,12 +393,14 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 - tela_video_viewer: deleting a video also moves its TXT to the recycle bin
 
 ### 20261228
+
 - New plugin `tela_video_viewer.pyw`: browses all videos of the output folder with embedded models, LoRAs and prompt, search and playback via ffmpeg; the prompt scrolls to the current `||` part / `[Shot]`, and videos can be moved to the recycle bin
 - Fixed SeedVR2 upscaling; long clips are split automatically when host RAM is short, and upscale jobs have a before / after preview
 - Multi-view sheet templates in the Image and Ideogram tabs; the RefMod tab loads the views and previews RefMods
 - tela_model_tag: labels can be placed outside the picture; long prompts shrink to fit
 
 ### 20261226
+
 For tela v0.6.0 – v0.6.1:
 - Keep the latent (`--decode off` → `.safetensors`, then decoded to mp4), and continue directly from a latent (`--extend`)
 - New "Latent join" tab: 1–64 segments decoded once to mp4 or joined to a new latent

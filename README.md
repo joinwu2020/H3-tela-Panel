@@ -383,13 +383,12 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 佇列新增「▲ 上移」「▼ 下移」：調整等待中工作的先後，可多選一起移（執行中的不動）
 
 ### 20261229.2
+
 - 多視角分鏡新增「（不使用）一般生圖」並設為預設：選它會把樣板從提示詞移除，並還原原本的比例與像素
 - 多視角分鏡新增「環景 360°」：站在同一點看前、右、後、左四個方向＋俯瞰（7 視圖再加左前、右前）
 - 多視角分鏡的大圖一律改為正面（武器為側面全長、場景為全景）
 - 單張視角右鍵新增「指定細部範圍」：用滑鼠拖曳矩形框選，可直接裁切或重畫成高清特寫
 - 生圖、Ideogram 分頁的比例可自行輸入（21:9、2.35:1…），也可直接填像素（1920x1080）；分鏡的「外形」同樣可輸入自訂比例
-
-### 20261229.1
 - 多視角分鏡改成三步：① 先把分鏡全部排進佇列（單個，或「名稱,描述」清單一次匯入）② 逐個預覽、單張調整 ③ 確認後才編成 RefMod（單個或全部）
 - 生圖分頁會記住每個主模型各自的步數（例如 6 步或 8 步），切換模型自動帶出；步數欄填多少就跑多少，不必再切換採樣預設
 - 「生成分鏡」的圖、單張視角、RefMod 還原預覽都放在面板資料夾的 `Temp`，不再混進成品資料夾（用「加入佇列」生成的仍存成品資料夾）；檔名一律 `temp_` 開頭，「清除 Temp」只刪這種檔案，不影響已編成的 RefMod
@@ -400,8 +399,6 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 新增「配色」：留空時自動從參考圖讀出主色寫進提示詞；排入佇列時顯示目前的模型、步數與配色
 - 所有生成分頁新增「清空提示詞」（可用「還原原文」找回）；新分鏡完成後自動切換預覽
 - 新增「外形」：自動／寬／方／高，每一格都用貼合物體的同一個比例；舊版樣板生成的分鏡圖不再列入預覽，圖檔仍在 output
-
-### 20261229
 - 生圖分頁新增「一鍵多視角 RefMod」：寫角色設定、填名稱、選 2 / 4 / 8 / 16 MP，H3 Image 生成大頭＋多視角後自動切圖並編成 RefMod（模型、LoRA、步數沿用分頁設定，比例自動）
 - 多視角樣板依類型分開：人物、走獸／貓狗、飛禽、道具、寶箱、車輛、武器、場景，各有自己的視角；人物以外可放參考圖，一鍵時原圖也會一起編進 RefMod；人物版型依文字設計原創角色
 - 新增「從圖片讀提示詞」：讀取 ComfyUI、A1111、tela 圖片內嵌的提示詞
@@ -410,6 +407,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 外掛 tela_video_viewer：刪除影片時同名 TXT 一起移到資源回收筒
 
 ### 20261228
+
 - 新增外掛 `plugins/tela_video_viewer.pyw`（獨立工具，「工具」分頁啟動）：讀取整個 output 資料夾的影片，顯示內嵌的模型、LoRA 與完整提示詞，可搜尋，並用 ffmpeg 在視窗內播放
   - 長影片播放時，提示詞自動捲到目前的 `||` 分段 / `[Shot]`；雙擊段落可跳到該時間
   - 可刪除效果不好的影片：MP4 與同名 JSON 一起移到資源回收筒，接著播放下一支
@@ -422,6 +420,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 外掛 tela_model_tag：修正「最多行數」設 0 時長提示詞沒有顯示；全部行數放不下時自動縮小文字、加寬側欄
 
 ### 20261226
+
 配合 tela v0.6.0 – v0.6.1：
 - 文生影片、首尾幀、多參考新增「保留潛空間」：用 `--decode off` 輸出 `.safetensors`，再自動以 `tela decode` 轉成 mp4，兩個檔案都保留
 - 續接（`--extend`）可直接放潛空間 `.safetensors`：不經 VAE 來回編碼，尺寸自動沿用，沿用幀數 0 = 結尾 39 幀
@@ -437,12 +436,12 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 以上潛空間、`:tail` / `:head`、接縫柔化需要 tela v0.6.0 以上；舊版 tela 的其他功能照常使用
 
 ### 20261225-1
+
 - Viggle 換人 / 編輯新增「長片分窗」（auto / off / 124 / 141 / 226 / 294 / 362）：引導影片依窗切段生成後自動融合成一支，各窗共用同一段提示詞、seed 與解析度，不需要用 `||` 分段
   - auto：超過 15 秒才分窗，0.7MP 以下每窗 226 幀，0.98MP 每窗 141 幀；選數字時不受 15 秒限制，影片比窗長就分窗（短片跑高解析度可省 VRAM）
   - edit 用 `--window-blend warmup:4:5`，swap 用 `average`，重疊 22 幀；填了 `--pins` 時分窗固定送出 `--keyframe-until 0`（tela 限制）
   - 秒數上限由 60 秒放寬到 600 秒；「查看 tela 指令」會顯示窗數
 
-### 20261225
 Bug 修正
 - 比例選 auto 時短邊設定沒有作用（固定送出 `--size 0.92mp`）：改為依參考圖 / 影片（首尾幀分頁依首幀）的長寬比套用所選短邊
 - 提示詞很長時，tela 把提示詞寫進影片中繼資料可能超過 Windows 命令列上限，導致算完卻沒有檔案：過長時自動改存同名 `.json`
@@ -453,12 +452,14 @@ Bug 修正
 - `安裝環境.bat` 可選擇安裝字幕燒錄外掛的 Whisper 套件與 GPU DLL
 
 ### 20261224
+
 - 新增外掛 `plugins/prompt_subtitle_burner.pyw`（獨立工具，「工具」分頁啟動）：提示詞台詞轉 SRT、Whisper 對齊、AI 修正 / 翻譯、FFmpeg 燒錄字幕；`安裝環境.bat` 會詢問是否安裝 Whisper 套件（選用，含 GPU 用的 cuBLAS / cuDNN）
 - 介面：主模型、LoRA、RefMod 下拉選單改為固定寬度，採樣預設依最長選項加寬；欄位說明緊貼欄位並自動換行
 - Viggle Remake edit 的提示詞優化改為重寫成單段英文指令，不再混雜原文
 - 外掛 tela_model_tag：提示詞可放在畫面左側 / 右側（影片與圖片皆可，加寬畫布不蓋住畫面，側欄寬度可調）；左側設定欄可捲動，滑桿可直接輸入數值
 
 ### 20261221
+
 - 新分頁「T8 提示詞」：⚙ T8 設定（節點資料夾、API 網址 / 模型 / Key、增強方式、語言，原本在設定頁）＋ MiniMax H3、H3 Image 兩個子分頁（T8 Prompt Studio 的 Python 介面版），含 T8 案例模板、色彩 / 創作者風格、分鏡導演、長片 || 分段、預覽完整請求（不送出），結果可一鍵套用到生成分頁的提示詞框
 - 提示詞優化只走 API：移除 T8 節點內建的本地 GGUF / llama-server 設定，本地模型改由 llama_on_demand 外掛管理（⚙ T8 設定的「使用 llama_on_demand 外掛」自動填入網址）
 - API 呼叫支援 http / https、本機 127.0.0.1 / 區網與外部 GPT、Gemini、Claude（OpenAI 相容端點）：網址自動補 `/chat/completions`（Gemini 的 `/v1beta/openai` 也正確）；外部 API 必填 Key 與模型；`chat_template_kwargs` 只送本機；GPT-5 / o 系列自動改用 `max_completion_tokens`，服務拒絕的參數自動移除重試
@@ -471,6 +472,7 @@ Bug 修正
   - serve 閒置卸載改用 tela 內建 `--idle-unload-seconds`：只釋放顯存，下次請求自動重新載入，不用重啟 serve（舊版 tela 仍由面板停止 serve）
 
 ### 20261220
+
 - 外掛 tela_model_tag：也能處理圖片（png / jpg / webp）；圖片可把 .meta.json 的提示詞放在最上方或最下方（自動換行，文字大小、最多行數、底框透明度可調，可選加高畫布不蓋住原圖）
 - 視窗標題同時顯示 H3 Panel 與 tela 版本（換 tela.exe 存檔後自動更新）
 - 生圖（H3 Image）採樣改為「H3 Image 6 步（預設）」與「自訂步數」，移除標準 32 步
@@ -478,6 +480,7 @@ Bug 修正
 - 介面修正：設定頁欄位被長說明擠掉的問題（說明改為自動換行）；各分頁的參考圖 / RefMod 清單不再留大片空白，多出的高度給提示詞框；放大分頁版面整理
 
 ### 20261219
+
 - 配合 tela v0.5.24 – v0.5.25：
   - Spectral Tracing 新增 `speed`（`--spectral speed`：參考圖與引導影片在前幾步也一起縮小，比 `on` 再快約 7–10%）
   - 設定頁新增 MP4 編碼器 `--video-codec libx264|h264_nvenc|auto` 與編碼速度 `--video-preset`（NVENC 建議 p4），`tela render` 與 `tela serve` 都適用
@@ -494,22 +497,20 @@ Bug 修正
   - Viggle 編輯、Ideogram 各用途沿用專屬格式；配音分頁新增專屬格式（只描述聲音、動作音效與時間點，對白 / 配樂有要求才寫）
 
 ### 20261217
+
 - 配合 tela v0.5.23：設定新增「Spectral Tracing 加速」（`--spectral on`，約快 1.2–1.3 倍）；遇到分窗、Remake、配音、續接、ControlNet、SelfLift、組合引導 / SLG 或不支援的採樣器時自動略過，並改用 `tela render` 執行
 - 所有模型選單統一成同一個「打字篩選」元件（檢查點、LoRA、ControlNet、RefMod、Dial、放大模型、文字編碼器、T8 GGUF）：欄位直接打關鍵字，下方即時列出符合項目（不分大小寫，空白分隔多個關鍵字需全部符合），↑↓ 選、Enter 或點選確定；RefMod / Dial 清單下方可打字快速加入
 
 ### 20261216-2
+
 - 配合 tela v0.5.22（設定頁新增，參考 Tela-H3-Studio 0.5.x 的對應選項）：
   - 即時預覽 `--preview on|auto|vae|linear|off` 與預覽幀率 `:fps=`（tela 0.5.22 TAEH3 動態預覽，缺檔自動下載 9.9 MB）
   - 影片 VAE 解碼精度 `--quant vae-video-dec=int8|fp16|int8:bf16|int4`（fp16 需 `minimax_h3_video_vae_fp16.safetensors`）
   - 文字編碼器精度 `--quant text=auto|int8|w4a8|w4a16|nvfp4a8|bf16`
   - `--refiner-residency host`（text refiner 放系統記憶體省顯存）
   - `--spark-reblock-reuse`：auto 時，4 步以下（AnyFlow2、pi-H3 等）又開分窗會自動加 `off`——tela 官方實測 `on` 會讓後面幾窗主體消失
-
-### 20261216-1
 - 修正長片秒數上限：原本幀數表只到 1450 幀（60 秒），超過會被截斷（96 秒變 60 秒）；現在最長約 600 秒，秒數欄上限 60 → 600
 - 超過約 27 秒（651 幀）沒開長片分窗時直接提示，不再送出必然失敗的單次長片
-
-### 20261216
 - 參考 Tela-H3-Studio v0.5.1 的「推理流派」，文生影片、首尾幀、多參考的採樣預設新增 6 種（獨立實作，參數相同）：
   - LightX2V 8步（首推，FL2VA 主力）：Euler 8 步、Shift 6/3、Turbo LoRA
   - AnyFlow2 4步：Euler 4 步、Shift 12/3、AnyFlow 2.0 LoRA（依子模式自動找 ref2va / t2va 版）
@@ -523,6 +524,7 @@ Bug 修正
 - 提示詞增強：參考圖先縮到 1024 px 再送 LLM；HTTP 錯誤顯示伺服器回覆的原因
 
 ### 20261215
+
 - 新分頁「Ideogram 4.6」（tela 0.5.21 的 Ideogram 4.6 dev）：文生圖、局部修改、2 圖換裝、角色三視圖換裝、換光線 / 場景、2–3 圖融合
   - 12 步 Euler、無 CFG；`--snapback` 自動判斷（局部修改開、換光線 / 融合關）；auto 比例時沿用第 1 張參考圖尺寸
   - 需要 `models/vae/flux2-vae.safetensors`、`models/text_encoders/qwen3vl_8b_int8_convrot.safetensors`（[ideogram-ai/Ideogram-4.6-dev-Comfy](https://huggingface.co/ideogram-ai/Ideogram-4.6-dev-Comfy)）
@@ -538,6 +540,7 @@ Bug 修正
   - 支援 Comfy-Org 未剪枝 H3 檢查點（`minimax_h3_{fl2va,ref2va}_{bf16,int8_convrot}`）；這類檢查點選 ControlNet 時會提示改用 pruned 版
 
 ### 20261214
+
 - Viggle 換人 / 編輯不再少幀：裁切後的引導影片尾端複製最後一幀補到 tela 的 17k+5，生成後把輸出裁回原本幀數（長度、對白、聲音與原片一致；做法參考 Tela-H3-Studio v0.4.14）
 - 新增 SelfLift 潛空間放大（tela 0.5.20 `--latent-upscaler`）：文生影片、首尾幀、多參考的「生成設定」可選 3d-conv / lms、x1.5 / x2；依總步數自動拆成 S1+S2（6→4+2、8→6+2）。模型放 `models/latent_upscale_models`（`minimax_h3_latent_upscaler_3d_conv_v1_*.safetensors`、`h3_upscaler_lms_v0.1*.safetensors`）。不能和分窗、Viggle 同時用；同時選了像素放大時，完成後自動排第二段 `--upscaler` 任務
 - Dial 新增「第 1 個 Dial 加 :hold」（`--dial 名稱:強度:hold`）
@@ -546,6 +549,7 @@ Bug 修正
 - 新增外掛 `plugins/llama_on_demand`（llama.cpp 按需啟動代理）：對外是 OpenAI 相容 API `http://127.0.0.1:1235/v1`，有請求才啟動 llama-server、用完關閉釋放顯存；網頁設定頁選 llama-server、GGUF、mmproj、上下文、GPU 層數。「工具」分頁執行 `llama_on_demand.bat`，或在「設定 → T8」按「使用 llama_on_demand 外掛」一鍵填好 API；優化提示詞時外掛沒在跑會自動啟動。每個模型可設「MoE→CPU %」：大型 MoE GGUF（如 Qwen 35B-A3B）把前 N% 層的專家權重留在系統記憶體（`--n-cpu-moe`，100% = `--cpu-moe`），層數自動從 GGUF 讀取
 
 ### 20261213
+
 - 配合 tela v0.5.20：
   - 多參考 / 換人：新增「風格參考（只給提示詞）」→ `--ref 檔案:prompt`（只給 Qwen3-VL 看，不佔畫面與 DiT）；「參考圖尺寸」auto / match / max / 指定 MP（`--ref 圖:max` 等）
   - 文生影片、首尾幀、多參考：新增 ControlNet（`--controlnet 模型:強度:開始:結束 --control 深度/姿勢/Canny 影片或圖`；只支援 INT8 / BF16 主模型，不能和分窗同時用）
@@ -556,13 +560,12 @@ Bug 修正
 - 「生成設定」折疊區：ControlNet、Dial、風格參考也收在裡面
 
 ### 20261211-1
+
 - 支援 tela v0.5.19 的 2D / 3D 放大（`--upscaler`，需要 tela ≥ 0.5.19 與對應模型）：
   - 新增「放大」分頁：現有影片 / 圖片批次放大（`tela render -i <檔案> --upscaler …`），保留原 FPS 與聲音；可選 RelayVSR（`detail`、`interval`）、SeedVR2 3B / 7B（`quant=bf16`、`color-fix`）、倍率、`--vram-budget`
   - 每個生成分頁「生成設定」新增「放大（生成後）」：off / relayvsr:x2 / seedvr2:x2 / seedvr2-7b:x2，生成完自動卸載模型再放大；有選放大的任務一律用 render 執行
   - 模型：RelayVSR `relayvsr_x2_lightx2v_int8_convrot.safetensors` + `vae/relayvsr_flash_vae_x2_fp32.safetensors`；SeedVR2 `seedvr2_3b_int8_convrot.safetensors` 或 `seedvr2_7b_sharp_fp16.safetensors` + `vae/seedvr2_ema_vae_fp16.safetensors`（tela 會在模型資料夾自動尋找）
 - 放大任務的 meta.json 記錄輸入檔、放大設定、完整 tela 指令
-
-### 20261211
 - Viggle 換人的「優化提示詞」改為 Tela-H3-Studio v0.4.8 的分析流程：
   1. FFmpeg 從引導影片（起始秒數起）抽 3 格畫面並排 → 視覺 LLM 回答「要換掉的是誰」（位置、衣著；單人鏡頭留空）
   2. 第 1 張參考圖 → 視覺 LLM 回答「換成誰」（外觀描述、真人 / 動漫 / 3D 卡通、是否為多視角角色表）
@@ -573,14 +576,13 @@ Bug 修正
 - README 註明 Tela-H3-Studio 來源
 
 ### 20261210-2
+
 - 每個生成分頁：素材（檔案）與提示詞之外的選項收進可折疊的「生成設定」（記住開合；收合時顯示目前值摘要），素材清單與提示詞框更大
 - 提示詞一律寫成 UTF-8 暫存 TXT，命令裡只出現 `--prompt @data/prompts/p_xxxx.txt`（「查看 tela 指令」也是）
 - 新增即時預覽視窗：render 引擎時自動加 `--preview on`（`TELA_PREVIEW_PROTO=ansi`），tela 取樣中的低解析度畫面顯示在獨立的 `preview_window.pyw` 視窗（獨立程序，關掉不影響主程式與任務）；預設 700×440，會記住位置、大小、字級；設定 → 生成預覽視窗 可關閉。serve 引擎沒有預覽
 - Viggle edit 不放參考圖時自動用引導影片第 1 幀當參考；新增「擷取首幀 → 生圖分頁」；swap / edit 選錯模型時自動切換；`--pins` 錯誤訊息講清楚數量與範圍
 - Viggle 分頁可掛自己的 LoRA（不加 `--lora none`）
 - Viggle 優化提示詞改用 Studio 的 swap / edit 系統提示（API 直接呼叫；本機自行啟動 llama-server，GGUF 只填檔名時會到 ComfyUI/models/LLM 找，帶 `-c 16384 -ngl 999 --jinja`，失敗時顯示 llama-server 日誌）
-
-### 20261210-1
 - Viggle 換人 / 編輯改為與 [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio) v0.4.8 相同的流程（實測穩定）：
   - 第 1 步 FFmpeg 把引導影片置中裁切成輸出尺寸、對齊 24 fps（可選模糊原人物臉 / 全身），起始秒數與長度可設
   - 第 2 步 `tela render --quant dit=… --quant vae-video-dec=int8 --remake on --sampler euler --cfg 1.0 --knots <swap|edit> [--pins … --keyframe-until …] --ref 引導影片[:0.28mp] --ref 人物圖 --size WxH --pix-fmt yuv420p --prompt @UTF-8.txt`
@@ -588,8 +590,6 @@ Bug 修正
   - 換人提示詞可留空或只寫角色描述，自動套用 Studio 範本（concise / 官方 6 段，真人 / 動漫 / 3D 卡通）
 - 新增 RefMod：「RefMod 編譯」分頁（`tela refmod`，存到 models/refmods）；多參考 / 換人與 Viggle 分頁可掛 RefMod 模組（`--refmod 名稱:強度`）
 - 優化提示詞：Viggle 換人 / 編輯使用 Studio 的專用系統提示（API 模式直接呼叫；本機 llama.cpp 經 T8 節點並帶同樣規則）
-
-### 20261210
 - （已被 20261210-1 取代）Viggle 改用 `--preset viggle-remake`
 - Viggle remake 一律以 `tela render` 執行（serve 模式下會先卸載 serve 釋放顯存）
 - 提示詞一律寫成 UTF-8 TXT，以 `--prompt @檔案` 傳給 tela，避開 Big5 字碼頁錯誤；serve 遇到字碼頁錯誤時自動改用 render 重跑
