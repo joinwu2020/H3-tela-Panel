@@ -53,13 +53,15 @@ class DramaPanel(ttk.Frame):
         self.clips: dict[str, str] = {}                        # label → finished clip
         self.state: dict[str, str] = {}                        # label → wait / run / bad
         self.busy, self._filling, self._i, self._later, self._scan, self._last = False, False, -1, None, 0, 0.0
+        self._films: list[dict] = []                           # films to make, one after the other
+        self._batches: list[dict] = []                         # lines sent together: their film follows by itself
         self._ups: dict | None = None                          # clips being upscaled before the film is joined
         self.film, self._v = "", {}
 
         a = ttk.Frame(self)
         a.pack(fill="x")
         for key, fn in (("dr_read", self.read), ("dr_listen", self.listen), ("dr_picture", self.picture), ("dr_try", self.render_picked),
-                        ("dr_clip", self.open_clip), ("dr_join", self.join), ("dr_film", lambda: open_path(self.film) if self.film else None)):
+                        ("dr_clip", self.open_clip), ("dr_join_some", self.join_picked), ("dr_join", self.join), ("dr_film", lambda: open_path(self.film) if self.film else None)):
             ttk.Button(a, text=self.t(key), command=fn).pack(side="left", padx=(0, 6))
         self.msg = ttk.Label(self, text=self.t("dr_hint"), foreground=GREY, justify="left")
         self.msg.pack(fill="x", pady=4)
@@ -325,6 +327,9 @@ class DramaPanel(ttk.Frame):
         units = self.units(some, picked)
         if not units:
             return self.say("dr_all_done", GREEN)
+        batch = {"wait": set(), "done": set(), "open": True, "v": v, "whole": not picked, "dir": str(drama.out_dir(v)),
+                 "lines": d["lines"] if not picked else [d["lines"][n] for n in some]}
+        self._batches.append(batch)
         self.busy, self._last = True, time.time()
         v["ratio"] = drama.ratio_of(v, d["lines"], s)          # once for all of them
         self.form.save_state()
@@ -341,35 +346,39 @@ class DramaPanel(ttk.Frame):
                     if len(units) == 1 or not isinstance(e, core.JobError):
                         break
                     continue
-                self.app.call_soon(lambda job=job, i=i, gate=gate, box=box: self._put(job, i + 1, len(units), gate, box))
+                self.app.call_soon(lambda job=job, i=i, gate=gate, box=box: self._put(job, i + 1, len(units), gate, box, batch))
                 gate.wait()
                 if box:
                     err = box[0]
                     break
                 sent += 1
-            self.app.call_soon(lambda: self._sent(sent, err))
+            self.app.call_soon(lambda: self._sent(sent, err, batch))
         threading.Thread(target=work, daemon=True).start()
         return None
 
-    def _put(self, job: dict, i: int, n: int, gate, box: list) -> None:
+    def _put(self, job: dict, i: int, n: int, gate, box: list, batch: dict) -> None:
         try:
             self.state.update(dict.fromkeys(job["drama"], "wait"))
+            batch["wait"] |= set(job["drama"])
             self.app.queue.submit("ref", job)
             self.say("dr_sending", i=i, n=n)
         except Exception as e:  # noqa: BLE001
             for k in job["drama"]:
                 self.state.pop(k, None)
+                batch["wait"].discard(k)
             box.append(e)
         finally:
             self.refresh(job["drama"])
             gate.set()
 
-    def _sent(self, n: int, err) -> None:
-        self.busy = False
+    def _sent(self, n: int, err, batch: dict) -> None:
+        self.busy, batch["open"] = False, False
         if err is not None:
             self.form._err(err)
         if n:
             self.say("dr_sent", n=n)
+        self._batch_done(batch)
+        self._next()
 
     def _event(self, kind: str, job: dict) -> None:
         val = (job.get("values") or {}) if isinstance(job, dict) else {}
@@ -380,6 +389,8 @@ class DramaPanel(ttk.Frame):
             core.save_json(Path(job["out"]).with_suffix(".json"), val["spans"])      # where every line lies in the clip
         if not some or kind not in ("started", "finished", "removed"):
             return
+        if kind != "started":
+            self.after_idle(lambda: self._batch_event(kind, job))
         mine = self.form.widgets["wave_dir"].get() and Path(val.get("save_as") or ".").parent == drama.out_dir({"wave_dir": self.form.widgets["wave_dir"].get()})
         if not mine:
             return                                             # another project was opened meanwhile
@@ -397,36 +408,55 @@ class DramaPanel(ttk.Frame):
             left = sum(x in ("wait", "run") for x in self.state.values())
             self.say("dr_progress" if left else "dr_ready", BLUE if left else GREEN, done=sum(x["label"] in self.clips for x in self.lines()), n=len(self.lines()), left=left)
 
-    # ---- the film
+    # ---- the film: upscale → join → subtitles, the same for the whole script and for selected lines
     def join(self) -> None:
-        if self.busy:
-            return None
+        """Every finished line of the script."""
         lines = self.lines()
         gone = [x["label"] for x in lines if x["label"] not in self.clips]
         if not lines or len(gone) == len(lines):
             return self.form._err(core.JobError("err_drama_none"))
         if gone and not messagebox.askyesno(self.t("dr_join"), self.t("dr_join_ask", n=len(gone), names="、".join(gone[:8]) + ("…" if len(gone) > 8 else "")), parent=self):
             return None
-        v = self.form.values()
-        try:
-            need = drama.not_upscaled(self.d, self.clips, v["final_up"])
-            if need:
-                return self._upscale(need, v)
-        except core.JobError as e:
-            return self.form._err(e)
-        return self._join(v)
+        return self._film(lines, self.form.values(), True)
 
-    def _upscale(self, need: list[str], v: dict) -> None:
-        """Upscale first, subtitles afterwards: the film is joined by itself when the last clip is done."""
-        if self._ups:
-            return self.say("dr_upscaling", i=self._ups["n"] - len(self._ups["wait"]), n=self._ups["n"])
-        core.resolve_upscaler(v["final_up"], self.app.settings)      # a missing model is reported before anything is queued
-        self._ups = {"wait": set(need), "n": len(need), "v": v, "bad": 0}
+    def join_picked(self) -> None:
+        """The selected lines once more, e.g. after a change of the text or the subtitle setting: nothing is rendered again."""
+        some = [self.lines()[n] for n in self.picked()]
+        if not any(x["label"] in self.clips for x in some):
+            return self.form._err(core.JobError("err_drama_none"))
+        return self._film(some, self.form.values(), False)
+
+    def _film(self, lines: list[dict], v: dict, whole: bool) -> None:
+        self._films.append({"lines": lines, "v": v, "whole": whole})
+        self._next()
+
+    def _next(self) -> None:
+        """One film after the other."""
+        if self.busy or self._ups or not self._films:
+            return None
+        f = self._films.pop(0)
+        v, clips = f["v"], drama.takes(drama.out_dir(f["v"]))
+        f["lines"] = [x for x in f["lines"] if x["label"] in clips]
+        if not f["lines"]:
+            return self._next()
+        try:
+            need = drama.not_upscaled(f, clips, v["final_up"])
+            if need:
+                return self._upscale(need, f)
+        except core.JobError as e:
+            self.form._err(e)
+            return self._next()
+        return self._join(f, clips)
+
+    def _upscale(self, need: list[str], f: dict) -> None:
+        spec = f["v"]["final_up"]
+        core.resolve_upscaler(spec, self.app.settings)         # a missing model is reported before anything is queued
+        self._ups = {"wait": set(need), "n": len(need), "film": f, "bad": 0}
         for p in need:
-            old = drama.upscaled(p, v["final_up"])
+            old = drama.upscaled(p, spec)
             old.unlink(missing_ok=True)
-            self.app.queue.submit_upscale(p, v["final_up"], save_as=str(old), note={"drama_up": p})
-        return self.say("dr_upscaling", i=0, n=len(need))
+            self.app.queue.submit_upscale(p, spec, save_as=str(old), note={"drama_up": p})
+        self.say("dr_upscaling", i=0, n=len(need))
 
     def _upscaled(self, job: dict) -> None:
         ups, src = self._ups, job["values"]["drama_up"]
@@ -438,33 +468,60 @@ class DramaPanel(ttk.Frame):
             return self.say("dr_upscaling", i=ups["n"] - len(ups["wait"]), n=ups["n"])
         self._ups = None
         if ups["bad"]:
-            return self.say("dr_up_bad", RED, n=ups["bad"])
-        if self.busy or drama.out_dir(self.form.values()) != drama.out_dir(ups["v"]):
-            return self.say("dr_up_ready", GREEN)
-        return self._join(ups["v"])
+            self.say("dr_up_bad", RED, n=ups["bad"])
+        else:
+            self._films.insert(0, ups["film"])
+        return self._next()
 
-    def _join(self, v: dict) -> None:
-        lines = self.lines()
-        gone = [x["label"] for x in lines if x["label"] not in self.clips]
-        d, clips, s = self.d, dict(self.clips), self.app.settings
-        dst = drama.out_dir(v).parent / f"{drama.out_dir(v).parent.name}_{time.strftime('%m%d_%H%M%S')}.mp4"
+    def _join(self, f: dict, clips: dict) -> None:
+        lines, v, s = f["lines"], f["v"], self.app.settings
+        folder = drama.out_dir(v).parent
+        first, last = (x["label"].split("_")[0] for x in (lines[0], lines[-1]))
+        part = "" if f["whole"] else f"_{first}" + (f"-{last}" if last != first else "")
+        dst = folder / f"{folder.name}{part}_{time.strftime('%m%d_%H%M%S')}.mp4"
         self.busy = True
-        self.say("dr_joining", i=0, n=len(lines) - len(gone))
+        self.say("dr_joining", i=0, n=len(lines))
 
         def work() -> None:
             res = err = None
             try:
-                res = drama.join(d, v, clips, dst, s, lambda k: self.app.call_soon(lambda: self.busy and self.say("dr_joining", i=k + 1, n=len(lines) - len(gone))))
+                res = drama.join(f, v, clips, dst, s, lambda k: self.app.call_soon(lambda: self.busy and self.say("dr_joining", i=k + 1, n=len(lines))))
             except Exception as e:  # noqa: BLE001
                 err = e
             self.app.call_soon(lambda: self._joined(res, dst, err))
         threading.Thread(target=work, daemon=True).start()
-        return None
 
     def _joined(self, res, dst: Path, err) -> None:
         self.busy = False
         if err is not None:
             self.say("dr_hint", GREY)
-            return self.form._err(err)
-        self.film = str(dst)
-        return self.say("dr_joined", GREEN, n=res["n"], name=dst.name, min=f"{res['frames'] / core.FPS / 60:.1f}")
+            self.form._err(err)
+        else:
+            self.film = str(dst)
+            self.say("dr_joined", GREEN, n=res["n"], name=dst.name, min=f"{res['frames'] / core.FPS / 60:.1f}")
+        self._next()
+
+    def _batch_event(self, kind: str, job: dict) -> None:
+        """When the last clip of one press of a button is there, its film is made without another click."""
+        for b in list(self._batches):
+            here = b["wait"] & set(job["values"]["drama"])
+            if not here or b["dir"] != str(Path(job["values"]["save_as"]).parent):
+                continue
+            b["wait"] -= here
+            if kind == "finished" and job.get("status") == "done":
+                b["done"] |= here
+            self._batch_done(b)
+
+    def _batch_done(self, b: dict) -> None:
+        if b["open"] or b["wait"] or b not in self._batches:
+            return
+        self._batches.remove(b)
+        v = b["v"]
+        if not b["done"]:
+            return
+        lines = b["lines"] if b["whole"] else [x for x in b["lines"] if x["label"] in b["done"]]
+        clips = drama.takes(drama.out_dir(v))
+        plain = v["drama_subs"] == "off" and v["final_up"] == "off" and not v.get("bgm")
+        if plain and len({clips.get(x["label"]) for x in lines}) == 1:
+            return                                             # the clip is the film already
+        self._film(lines, v, b["whole"])

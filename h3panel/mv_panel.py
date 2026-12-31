@@ -432,6 +432,7 @@ class MvPanel(ttk.Frame):
         first, last = (some[0], some[-1]) if some else (0, len(self.rows()) - 1)
         out = mv.job_values(self.m, first, last, v, self.folder(), self.app.settings)
         out["mv_run"] = "test" if some else "film"
+        out["mv_from"] = self.rows()[first]["a"]
         # several songs can wait in the queue: each run carries what its MV file needs
         out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs", "cast", "final_up")}, "rests": self.m["rests"], "total": self.m["total"]}
         return out
@@ -480,7 +481,11 @@ class MvPanel(ttk.Frame):
             return self.say("mv_failed", RED)
         if name == "test":
             self.test = job["out"]
-            return self.say("mv_test_ok", GREEN, name=Path(job["out"]).name)
+            self.say("mv_test_ok", GREEN, name=Path(job["out"]).name)
+            v = job["values"].get("mv_job") or {}
+            if v and mv.needs_finish(v) and not self.busy:     # the same subtitles and song as the whole film
+                self._export({"rests": v["rests"], "total": v["total"], "film": {"out": job["out"], "from": job["values"].get("mv_from", 0)}}, {**v, "final_up": "off"})
+            return None
         v = job["values"].get("mv_job") or self.form.values()
         m = {"rests": v.get("rests", self.m.get("rests")), "total": v.get("total", self.m.get("total")),
              "film": {"out": job["out"], "seed": job.get("seed", 0)}}
@@ -525,7 +530,7 @@ class MvPanel(ttk.Frame):
             return None
         self.busy = True
         self.say("mv_joining")
-        dst = core.output_dir(self.app.settings) / time.strftime("%Y%m%d") / f"MV_{Path(v['song']).stem}_{time.strftime('%H%M%S')}.mp4"
+        dst = core.output_dir(self.app.settings) / time.strftime("%Y%m%d") / f"MV_{Path(v['song']).stem}_{'try_' if 'from' in film else ''}{time.strftime('%H%M%S')}.mp4"
 
         def work() -> None:
             err = None
@@ -542,6 +547,9 @@ class MvPanel(ttk.Frame):
         if err is not None:
             self.say("mv_hint", GREY)
             return self.form._err(err)
+        if "from" in m["film"]:
+            self.test = str(dst)
+            return self.say("mv_test_ok", GREEN, name=dst.name)
         m["film"]["mv"] = str(dst)
         self.form.save_state()
         self.say("mv_join_ok", GREEN, name=dst.name)

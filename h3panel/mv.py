@@ -577,6 +577,7 @@ def finish(m: dict, v: dict, dst: Path, s) -> None:
     from . import ktv
     dst.parent.mkdir(parents=True, exist_ok=True)
     film, song = str(Path(picture_of(m["film"])).resolve()), str(Path(v["song"]).resolve())
+    off = float(m["film"].get("from") or 0) / FPS              # a try-out begins inside the song
     subs, picture, work, sub = v.get("subs") or "ktv", ["-c:v", "copy"], dst.parent, None
     if subs != "off" and v.get("lyric") and Path(v["lyric"]).is_file():
         info = core.probe_video(film, s)
@@ -587,8 +588,9 @@ def finish(m: dict, v: dict, dst: Path, s) -> None:
         work.mkdir(parents=True, exist_ok=True)
         sub = work / f"lyrics_{uuid.uuid4().hex[:8]}.ass"        # a plain name: no escaping inside the filter
         sub.write_text(ktv.ass(lines, info["w"], info["h"], subs == "ktv", inks=mv_cast.inks(v)), encoding="utf-8")
-        picture = ["-vf", f"ass={sub.name}", "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p"]
-    r = _run([ffmpeg(s), "-y", "-v", "error", "-i", film, "-i", song, "-map", "0:v:0", "-map", "1:a:0", *picture,
+        picture = ["-vf", f"setpts=PTS+{off:.5f}/TB,ass={sub.name},setpts=PTS-{off:.5f}/TB" if off else f"ass={sub.name}", "-c:v", "libx264", "-crf", "14", "-preset", "medium", "-pix_fmt", "yuv420p"]
+    part = ["-af", f"atrim=start={off:.5f},asetpts=PTS-STARTPTS", "-t", f"{core.count_frames(film, s) / FPS:.5f}"] if "from" in m["film"] else []
+    r = _run([ffmpeg(s), "-y", "-v", "error", "-i", film, "-i", song, "-map", "0:v:0", "-map", "1:a:0", *picture, *part,
               "-c:a", "aac", "-b:a", "320k", "-movflags", "+faststart", str(dst.resolve())], cwd=str(work))
     if sub:
         sub.unlink(missing_ok=True)
