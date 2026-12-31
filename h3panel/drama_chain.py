@@ -86,7 +86,9 @@ def shot(d: dict, n: int) -> str:
     if x["kind"] == "title":
         return "Wide establishing shot of 【場景】, clouds, mist and light moving gently. The camera glides forward slowly."
     if x["kind"] == "system":
-        return "Medium shot of 【場景】, a smooth translucent panel of blue-gold light hovers in mid-air and pulses softly while light particles drift around it. " + cam
+        # close and still: FFmpeg writes the text into the middle of the picture, so the panel has to be there and wide enough
+        return ("Close-up shot, straight from the front, of one wide smooth translucent panel of blue-gold light. The panel is centered, spans almost the whole width of the "
+                "frame and pulses softly, light particles drift along its edges, 【場景】 is softly blurred behind it. The camera is locked off and holds this framing.")
     act = drama.mute(x["act"]) or "Medium shot of 【場景】, light and air moving gently"
     act = re.sub(r"(?i)<picture (\d+)>", lambda m: f"【{x['roles'][int(m[1]) - 1]}】" if int(m[1]) <= len(x["roles"]) else "the character", act)
     for q in sorted(d["cast"], key=len, reverse=True):

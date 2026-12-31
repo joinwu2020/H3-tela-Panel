@@ -176,7 +176,7 @@ def build(x: dict, n: int, cast: dict, style: str = "") -> tuple[str, list[str],
     voice = {"speak": "the voice of <Subject 1>", "inner": "the inner voice of <Subject 1>, heard as a voice-over",
              "narrator": "the voice of a narrator outside the picture", "system": "a system voice outside the picture",
              "title": "the voice of a narrator outside the picture"}[x["kind"]]
-    end = (mv._dot(style) + " " if style else "") + CAMERA[n % len(CAMERA)]
+    end = (mv._dot(style) + " " if style else "") + ("" if x["kind"] == "system" else CAMERA[n % len(CAMERA)])
     if x["kind"] in ("speak", "inner"):
         pics = [cast[x["name"]]] + ([x["pic"] or x.get("set")] if x["pic"] or x.get("set") else [])
         subjects = ["The character in <Picture 1>, follow the reference picture exactly."]
@@ -214,7 +214,8 @@ def build(x: dict, n: int, cast: dict, style: str = "") -> tuple[str, list[str],
             shot += (" " + (" and ".join(f"<Subject {k}>" for k in range(1, len(who) + 1)) + " act" + ("s" if len(who) == 1 else "") + " in silence, lips resting closed" if who
                             else "Everyone in the picture acts in silence, lips resting closed") + ", while the narrator of <Audio 1> is heard from outside the picture.")
         elif x["kind"] == "system":
-            shot += " The glowing panel hovers and pulses softly while light particles drift around it."
+            shot += (" The camera moves in at once, straight from the front, until the glowing panel is centered and spans almost the whole width of the frame, then holds "
+                     "this framing while the panel pulses softly and light particles drift along its edges.")
         else:
             shot += " Clouds, mist and light move gently, everything else stays as in the first frame."
     text = ["subject_definitions:"] + [f"<Subject {k}>: {z}" for k, z in enumerate(subjects, 1)]
@@ -391,10 +392,15 @@ def join(d: dict, v: dict, clips: dict, dst: Path, s, note=lambda k: None) -> di
     if mode == "burn" and subs:
         text = ktv.ass([(a, b, [(t, b - a)], "") for a, b, t, _ in subs], w, h, False)
         rows = text.split("Dialogue: ")
-        for i, (*_, kind) in enumerate(subs, 1):               # chapter and system texts stand in the middle of the picture
+        size = int(re.search(r"(?m)^Style: [^,]*,[^,]*,(\d+)", text)[1])
+        for i, (*_, words, kind) in enumerate(subs, 1):               # chapter and system texts stand in the middle of the picture
             if kind in ("title", "system"):
                 head, body = rows[i].split(",,0,0,0,,", 1)
-                rows[i] = head + ",,0,0,0,,{\\an5" + ("\\fscx125\\fscy125\\1c&H8CD2EB&" if kind == "title" else "\\1c&HFFDC82&") + "}" + body
+                half = (len(words) + 1) // 2 if kind == "system" and h > w and len(words) > 8 and body.count(words) == 1 else 0
+                if half:                                       # upright: two rows, readable and still inside the panel
+                    body = body.replace(words, words[:half] + "\\N" + words[half:])
+                fit = min(100, round(78 * w / (size * max(1, half or len(words)))))      # a system text stays inside its panel
+                rows[i] = head + ",,0,0,0,,{\\an5" + ("\\fscx125\\fscy125\\1c&H8CD2EB&" if kind == "title" else f"\\fscx{fit}\\fscy{fit}\\1c&HFFDC82&") + "}" + body
         (work / "subs.ass").write_text("Dialogue: ".join(rows), encoding="utf-8")
         picture = ["-vf", "ass=subs.ass", *encode]
     elif cut:

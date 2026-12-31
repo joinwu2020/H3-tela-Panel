@@ -316,6 +316,10 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 
 ## Changelog
 
+### 20261231.3
+
+- Drama: system notices are now a frontal close-up with a locked camera, the panel of light is centered and as wide as the frame; a long text is made smaller to stay inside it
+
 ### 20261231.2
 
 - Drama: when the clips are finished, upscaling, subtitles and the result file follow by themselves, for selected lines and the whole script alike; the file of a selection carries the numbers of its lines
