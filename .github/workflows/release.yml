@@ -54,8 +54,7 @@ jobs:
           body = m.group(1).strip() if m else "(README.md 沒有這個版本的紀錄)"
           body += ("\n\n## 安裝\n\n1. 下載下方 `H3Panel-%s.zip` 解壓\n2. 第一次執行 `安裝環境.bat`\n"
                    "3. 從 [tela Releases](https://github.com/sfumato-ai/tela/releases) 下載 tela，放到 `tela\\bin\\`\n"
-                   "4. 執行 `啟動H3Panel.bat`\n\n舊版升級：解壓覆蓋即可，`data\\`（設定、已存設定、歷史紀錄）不會被覆蓋。\n\n"
-                   "流程參考：[Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/) v0.4.8" % ver)
+                   "4. 執行 `啟動H3Panel.bat`\n\n舊版升級：解壓覆蓋即可，`data\\`（設定、已存設定、歷史紀錄）不會被覆蓋。" % ver)
           e = open("README.en.md", encoding="utf-8").read()
           m = re.search(rf"^### {re.escape(ver)}\s*\n(.*?)(?=^### |^## |\Z)", e, re.S | re.M)
           english = m.group(1).strip() if m else "(no notes for this version in README.en.md)"
