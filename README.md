@@ -435,7 +435,7 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 - 自動偵測官方 `install.ps1` 的安裝位置（`%LOCALAPPDATA%\tela\bin`）
 - 以上潛空間、`:tail` / `:head`、接縫柔化需要 tela v0.6.0 以上；舊版 tela 的其他功能照常使用
 
-### 20261225-1
+### 20261225.1
 
 - Viggle 換人 / 編輯新增「長片分窗」（auto / off / 124 / 141 / 226 / 294 / 362）：引導影片依窗切段生成後自動融合成一支，各窗共用同一段提示詞、seed 與解析度，不需要用 `||` 分段
   - auto：超過 15 秒才分窗，0.7MP 以下每窗 226 幀，0.98MP 每窗 141 幀；選數字時不受 15 秒限制，影片比窗長就分窗（短片跑高解析度可省 VRAM）
@@ -501,7 +501,7 @@ Bug 修正
 - 配合 tela v0.5.23：設定新增「Spectral Tracing 加速」（`--spectral on`，約快 1.2–1.3 倍）；遇到分窗、Remake、配音、續接、ControlNet、SelfLift、組合引導 / SLG 或不支援的採樣器時自動略過，並改用 `tela render` 執行
 - 所有模型選單統一成同一個「打字篩選」元件（檢查點、LoRA、ControlNet、RefMod、Dial、放大模型、文字編碼器、T8 GGUF）：欄位直接打關鍵字，下方即時列出符合項目（不分大小寫，空白分隔多個關鍵字需全部符合），↑↓ 選、Enter 或點選確定；RefMod / Dial 清單下方可打字快速加入
 
-### 20261216-2
+### 20261216.2
 
 - 配合 tela v0.5.22（設定頁新增，參考 Tela-H3-Studio 0.5.x 的對應選項）：
   - 即時預覽 `--preview on|auto|vae|linear|off` 與預覽幀率 `:fps=`（tela 0.5.22 TAEH3 動態預覽，缺檔自動下載 9.9 MB）
@@ -559,7 +559,7 @@ Bug 修正
 - 用到放大、ControlNet、Dial、分窗的任務一律用 render 執行
 - 「生成設定」折疊區：ControlNet、Dial、風格參考也收在裡面
 
-### 20261211-1
+### 20261211.1
 
 - 支援 tela v0.5.19 的 2D / 3D 放大（`--upscaler`，需要 tela ≥ 0.5.19 與對應模型）：
   - 新增「放大」分頁：現有影片 / 圖片批次放大（`tela render -i <檔案> --upscaler …`），保留原 FPS 與聲音；可選 RelayVSR（`detail`、`interval`）、SeedVR2 3B / 7B（`quant=bf16`、`color-fix`）、倍率、`--vram-budget`
@@ -575,7 +575,7 @@ Bug 修正
 - 預覽區裡的 tela 錯誤訊息會補進日誌與錯誤訊息
 - README 註明 Tela-H3-Studio 來源
 
-### 20261210-2
+### 20261210.2
 
 - 每個生成分頁：素材（檔案）與提示詞之外的選項收進可折疊的「生成設定」（記住開合；收合時顯示目前值摘要），素材清單與提示詞框更大
 - 提示詞一律寫成 UTF-8 暫存 TXT，命令裡只出現 `--prompt @data/prompts/p_xxxx.txt`（「查看 tela 指令」也是）
@@ -590,7 +590,7 @@ Bug 修正
   - 換人提示詞可留空或只寫角色描述，自動套用 Studio 範本（concise / 官方 6 段，真人 / 動漫 / 3D 卡通）
 - 新增 RefMod：「RefMod 編譯」分頁（`tela refmod`，存到 models/refmods）；多參考 / 換人與 Viggle 分頁可掛 RefMod 模組（`--refmod 名稱:強度`）
 - 優化提示詞：Viggle 換人 / 編輯使用 Studio 的專用系統提示（API 模式直接呼叫；本機 llama.cpp 經 T8 節點並帶同樣規則）
-- （已被 20261210-1 取代）Viggle 改用 `--preset viggle-remake`
+- （已被 20261210.1 取代）Viggle 改用 `--preset viggle-remake`
 - Viggle remake 一律以 `tela render` 執行（serve 模式下會先卸載 serve 釋放顯存）
 - 提示詞一律寫成 UTF-8 TXT，以 `--prompt @檔案` 傳給 tela，避開 Big5 字碼頁錯誤；serve 遇到字碼頁錯誤時自動改用 render 重跑
 - tela serve：純文字影片走 `/v1/videos`（顯示進度 %），有參考圖 / 導引影片 / 首尾幀的任務仍走 `/render`（`/v1` 不接受本機路徑）

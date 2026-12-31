@@ -414,19 +414,19 @@ The full notes are in the [Chinese README](README.md#版本紀錄).
 
 | Version | Main changes |
 |---|---|
-| 20261225-1 | Viggle swap / edit in windows, up to 600 seconds |
+| 20261225.1 | Viggle swap / edit in windows, up to 600 seconds |
 | 20261225 | Fixes: short side with ratio auto, very long prompts, error messages, ControlNet input |
 | 20261224 | New plugin `prompt_subtitle_burner.pyw` (prompt lines → SRT, Whisper alignment, burn-in); tela_model_tag side panel |
 | 20261221 | "T8 Prompts" tab; optimizer uses an API only; "Free VRAM"; tela v0.5.26 (`refine`, windowed latent upscaling) |
 | 20261220 | tela_model_tag for images; H3 Image 6 steps or custom; tela version in the title |
 | 20261219 | tela v0.5.24 – v0.5.25: Spectral `speed`, NVENC, CUDA Graph, RefVSR, Ideogram inpaint; "Stop tela" button; a prompt format per tab |
 | 20261217 | tela v0.5.23: Spectral Tracing; type-to-filter model menus |
-| 20261216 – 20261216-2 | Six more sampling presets, prompts written per window, clips up to 600 seconds; tela v0.5.22 live preview and precision settings |
+| 20261216 – 20261216.2 | Six more sampling presets, prompts written per window, clips up to 600 seconds; tela v0.5.22 live preview and precision settings |
 | 20261215 | Ideogram 4.6 tab; tela v0.5.21: Dub tab, `--extend`, guidance options |
 | 20261214 | Latent upscaling; llama_on_demand plugin; Viggle keeps the exact frame count |
 | 20261213 | tela v0.5.20: style references, ControlNet, Dials; official window settings |
-| 20261211 – 20261211-1 | Upscale tab (RelayVSR / SeedVR2); Viggle prompt analysis |
-| 20261210 – 20261210-2 | Viggle swap / edit, RefMod tab, live preview window, prompts passed as UTF-8 TXT |
+| 20261211 – 20261211.1 | Upscale tab (RelayVSR / SeedVR2); Viggle prompt analysis |
+| 20261210 – 20261210.2 | Viggle swap / edit, RefMod tab, live preview window, prompts passed as UTF-8 TXT |
 
 ---
 
