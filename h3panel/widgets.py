@@ -531,6 +531,9 @@ class FileField(ttk.Frame):
         enable_drop(e, lambda ps: self.var.set(ps[0].strip()) if ps else None)
 
     def browse(self) -> None:
+        if self.kind == "dir":
+            p = filedialog.askdirectory(**({"initialdir": self.get()} if Path(self.get() or "?").is_dir() else _initial()))
+            return self.var.set(p) if p else None
         p = filedialog.askopenfilename(filetypes=_types(self.kind, self.t), **_initial(self.kind))
         if p:
             self.var.set(p)
@@ -644,7 +647,7 @@ class ModeForm(ttk.Frame):
         if f.get("label"):                             # e.g. 參考圖（選填）on the text-to-image tabs
             parent.grid_slaves(row=row, column=0)[0].configure(text=self.t(f["label"]))
         hint_key = f"h_{self.mode}_{key}"
-        if self.mode == "mv" and hint_key not in self.t.base:
+        if self.mode in ("mv", "drama") and hint_key not in self.t.base:
             hint_key = "h_ref_" + key                    # same option as in the multi-ref tab
         hint = self.t(hint_key) if hint_key in self.t.base else ""
 
@@ -677,6 +680,11 @@ class ModeForm(ttk.Frame):
             var = tk.BooleanVar(value=bool(f.get("default")))
             ttk.Checkbutton(parent, variable=var, text=self.t("f_" + key + "_hint")).grid(row=row, column=1, sticky="w")
             self.widgets[key] = var
+        elif typ in ("cast", "sets"):                  # MV: pictures with a second column
+            from .mv_pics import PicRows
+            w = PicRows(parent, typ, self.t)
+            w.grid(row=row, column=1, columnspan=2, sticky="ew", pady=3)
+            self.widgets[key] = w
         elif typ == "files":
             w = FileList(parent, f.get("kind", "image"), self.t)
             w.grid(row=row, column=1, sticky="ew", pady=3)
@@ -736,9 +744,9 @@ class ModeForm(ttk.Frame):
         r += 1
         # materials stay visible; every other option sits in a fold-away box so the file lists and the prompt
         # get the room (open / closed is remembered per tab)
-        adv_files = {"control", "controlnet", "dials", "prompt_refs", "extend", "dub_lock"}   # optional extras live in the fold too
-        keep = lambda f: (f["type"] in ("files", "file") and f["key"] not in adv_files) \
-            or f["key"] in ("variant", "subs", "singer_note", "prompt_mode", "light", "scene_note")  # noqa: E731  (swap / edit stays visible)
+        adv_files = {"bgm", "control", "controlnet", "dials", "prompt_refs", "extend", "dub_lock"}   # optional extras live in the fold too
+        keep = lambda f: (f["type"] in ("files", "file", "cast", "sets") and f["key"] not in adv_files) \
+            or f["key"] in ("variant", "subs", "drama_subs", "final_up", "chain", "prompt_mode", "light", "scene_note")  # noqa: E731  (swap / edit stays visible)
         if self.mode == "mv":
             adv_files.add("refmods")                   # keeps the segment list on the first screen
         mats = [f for f in self.spec["fields"] if keep(f)]
@@ -784,8 +792,17 @@ class ModeForm(ttk.Frame):
             self.mv.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(4, 6))
             self.rowconfigure(r, weight=1)
             r += 1
+        if self.mode == "drama":                         # the lines of the script
+            from .drama_panel import DramaPanel
+            self.prompt.configure(height=2)
+            self.grid_slaves(row=r - 1, column=0)[0].configure(text=self.t("dr_style"))
+            self.rowconfigure(r - 1, weight=0)
+            self.drama = DramaPanel(self)
+            self.drama.grid(row=r, column=0, columnspan=3, sticky="nsew", pady=(4, 6))
+            self.rowconfigure(r, weight=1)
+            r += 1
         ef = ttk.Frame(self)
-        if self.mode != "mv":
+        if self.mode not in ("mv", "drama"):
             ef.grid(row=r, column=1, columnspan=2, sticky="ew")
         self.enh_btn = ttk.Button(ef, text=self.t("enhance"), command=self.enhance)
         self.enh_btn.pack(side="left")
@@ -814,7 +831,7 @@ class ModeForm(ttk.Frame):
         """One-line summary of the folded options, e.g. 'auto · 0.57 · forced'."""
         bits = []
         for f in self.spec["fields"]:
-            if f["type"] in ("files", "file") or f["key"] in ("variant",) or f["key"] not in self.widgets:
+            if f["type"] in ("files", "file", "cast", "sets") or f["key"] in ("variant",) or f["key"] not in self.widgets:
                 continue
             try:
                 v = self.widgets[f["key"]].get()
@@ -1007,6 +1024,7 @@ class ModeForm(ttk.Frame):
         self.set_values(v)
         missing = [Path(p).name for k in ("pics", "first", "last", "video", "audio_file")
                    for p in ([v.get(k)] if isinstance(v.get(k), str) else (v.get(k) or [])) if p and not Path(p).is_file()]
+        missing += [Path(p).name for k in ("cast", "sets") for p, *_ in v.get(k) or [] if p and not Path(p).is_file()]
         if v.get("checkpoint") and not Path(v["checkpoint"]).is_file():
             missing.insert(0, Path(v["checkpoint"]).name)
         if missing:

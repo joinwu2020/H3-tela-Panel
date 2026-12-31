@@ -123,7 +123,7 @@ _BODY = {
             "stay on the correct side. Neutral pose, arms slightly away from the body, same scale in the waist-up pictures. ",
     "beast": "Natural anatomy of a four-legged animal with four legs and one tail. The same animal in every panel with the same head shape, "
              "muzzle length, ear size, eye colour, body build and fur length. The coat is the coat of this very animal over the whole "
-             "body, including the parts the reference does not show: a plain single-coloured coat stays plain and single-coloured from "
+             "body, including the parts hidden in the reference: a plain single-coloured coat stays plain and single-coloured from "
              "head to tail, a patterned coat keeps its own pattern on the correct side. It wears only what it wears in the reference. ",
     "bird": "Natural anatomy of a bird with two wings, two legs, a beak and tail feathers. The same bird in every panel with the same head "
             "and beak shape, eye colour and build. The plumage is that of this very bird over the whole body: plain feathers stay plain, "
@@ -189,11 +189,11 @@ def layout(kind: str, style: str = "auto", colours: str = "") -> str:
                  "pattern, natural prehistoric anatomy; markings stay on the correct side of the body. ")
     text += _BODY.get(c) or _THING.format(SUBJECT[c])
     if c == "open":
-        text += "Its door or lid is closed in every picture that is not described as open. "
+        text += "Its door or lid is closed; it is open only in the pictures described as open. "
     _, look, drawn = STYLES[style]
     text += (f"Main colours of the subject in every panel: {colours}. " if colours else "") + look
     return (text + ("" if c in PLACES else _FLAT if drawn else _STUDIO) + "Thin straight white lines between the pictures, everything stays inside its "
-            "picture. Clean plain pictures without captions.")
+            "picture. Every picture shows the subject alone, clean and plain.")
 
 
 def _grid(kind: str) -> tuple[int, int]:
@@ -210,7 +210,7 @@ def _flat(prompt: str) -> str:
 
 
 _PART = re.compile(r"Layout: a sheet with one large picture on (the left|top), taking (half|three fifths) .*?"
-                   r"(Clean plain pictures without captions\.|$)")
+                   r"(Clean plain pictures without captions\.|Every picture shows the subject alone, clean and plain\.|$)")
 
 
 def layout_of(prompt: str) -> str:

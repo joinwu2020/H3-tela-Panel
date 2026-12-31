@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20261230.6"
+PANEL_VERSION = "20261231"
 import hashlib
 import json
 import os
@@ -276,59 +276,51 @@ def nearest_aspect(w: int, h: int) -> str:
     return min(("16:9", "9:16", "4:3", "3:4", "1:1"), key=lambda a: abs(ratio_value(a) - r))
 
 
+KIND_OF_FIGURE = {      # char_type → (noun, what has to survive the swap)
+    "realistic": ("person", "face, skin tone, hairstyle, clothing and build"),
+    "anime": ("anime figure", "drawn face, hair, costume and the proportions of the drawing style"),
+    "cartoon_3d": ("3D cartoon figure", "sculpted face, surface, costume and its own short, compact proportions"),
+}
+
+
 def swap_prompt_template(desc: str, *, char_type: str = "realistic", style: str = "concise", keep_audio: bool = True,
                          extra_count: int = 0, turnaround: bool = False, target_desc: str = "") -> str:
-    """Character-swap prompt template (ported from Tela-H3-Studio v0.4.8 _build_swap_prompt)."""
-    has_desc = bool(desc.strip())
-    desc = desc.strip() or "the character"
-    target = f"the {target_desc.strip()}" if target_desc.strip() else "the main person"
-    lead = {"cartoon_3d": "the 3D cartoon character", "anime": "the anime character"}.get(char_type, "the character")
-    turn = (" (which is a multi-view character turnaround sheet of a single character; render only ONE character)"
-            if turnaround else "")
-    tags = ", ".join(f"<Picture {i}>" for i in range(2, extra_count + 2))
-    extra = f", incorporating details from {tags}," if tags else ","
-    if char_type == "cartoon_3d":
-        kept = ("the 3D cartoon design, head-to-body proportions, limb length, surface texture and expression style "
-                "from <Picture 1> are retained, without stretching into human proportions")
-        tail = " onto its original compact cartoon body"
-    elif char_type == "anime":
-        kept, tail = "the anime character design, facial style, hair, outfit and stylized proportions from <Picture 1> are retained", ""
-    else:
-        kept, tail = "the face, hairstyle and outfit from <Picture 1> are retained", ""
-    others = "other people, scene background, camera movement and lighting"
-    if style == "h3_6section":
-        L = ["subject_definitions:", f"<Subject 1> is {lead} {desc} from <Picture 1>{turn}."]
-        L += [f"<Picture {i}> provides supplementary outfit/prop/scene details for <Subject 1>." for i in range(2, extra_count + 2)]
-        L += [f"<Subject 2> is {target} in <Video 1>, the one being replaced.",
-              f"<Subject 3> is everything else in <Video 1>: the {others}.",
-              "<Video 1> is the source video for the target video edit."]
-        if keep_audio:
-            L.append("<Audio 1> is the synchronized audio track of <Video 1> and is reused in the target video.")
-        L += ["", "summary:",
-              f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] The target video is an edited "
-              "version of <Video 1>. <Subject 2> is fully replaced by <Subject 1>, who stands in the same position and "
-              "performs the same actions. Everything else in <Subject 3> stays as it is in <Video 1>.",
-              "", "retention_analysis:",
-              f"<Subject 1> (appears in [Shot 1]): fully_preserved - {kept}.",
-              "<Subject 2> (position, actions and blocking): attribute_transfer - the exact position, posture, movements "
-              f"and timing of <Subject 2> are transferred onto <Subject 1>{tail}.",
-              f"<Subject 3> (appears in [Shot 1]): fully_preserved - the {others} stay exactly as in <Video 1>."]
-        if keep_audio:
-            L.append("<Audio 1>: fully_copy - <Audio 1> is reused 1:1 as the target video's complete final audio track.")
-        L += ["", "detailed_description:",
-              f"[Shot 1] In the same framing as <Video 1>, <Subject 1> ({desc}) stands exactly where {target} stood and "
-              f"repeats the same actions with the same timing{extra} {target} is fully replaced by <Subject 1>. "
-              f"The {others} stay exactly as in <Video 1>.",
-              "", "overall_soundscape:",
-              "The audio of <Audio 1> continues unchanged throughout the video." if keep_audio else "Natural ambient sound matching the scene.",
-              "", "non_diegetic_music:", "N/A"]
-        return "\n".join(L)
-    if not has_desc:
-        return (f"Replace {target} in <Video 1> with the character shown in <Picture 1>{turn}{extra} keeping the exact face, "
-                "hairstyle, skin tone, and clothing from <Picture 1> consistent in every frame (never reverting to the "
-                f"original subject or a generic figure), repeating the same actions and timing, keeping the {others} from <Video 1>.")
-    return (f"Replace {target} in <Video 1> with a single character ({desc}) from <Picture 1>{turn}, with {kept} "
-            f"consistently in every frame{extra} repeating the same actions and timing, keeping the {others} from <Video 1>.")
+    """Character swap: <Picture 1> takes over a performance in <Video 1>. One paragraph, or the six H3 sections."""
+    noun, traits = KIND_OF_FIGURE.get(char_type, KIND_OF_FIGURE["realistic"])
+    who = " ".join(desc.split()).rstrip(".")
+    old = f"the {target_desc.strip()}" if target_desc.strip() else "the leading performer"
+    more = [f"<Picture {i}>" for i in range(2, extra_count + 2)]
+    sheet = "<Picture 1> is a sheet with several views of one and the same figure; a single figure is on screen. " if turnaround else ""
+    if style != "h3_6section":
+        text = f"Swap {old} of <Video 1> for the {noun} in <Picture 1>" + (f": {who}. " if who else ". ") + sheet
+        text += f"The {traits} follow <Picture 1> from the first frame to the last. "
+        if more:
+            text += f"Finer details of the costume and props come from {' and '.join(more)}. "
+        return text + ("Each step, gesture and glance happens at the same moment and place as in <Video 1>, "
+                       "and the location, the light, the camera and everybody else are those of <Video 1>.")
+    out = ["subject_definitions:",
+           f"<Subject 1>: The {noun} in <Picture 1>, follow the reference picture exactly." + (f" {who[0].upper()}{who[1:]}." if who else "")
+           + (f" {sheet.strip()}" if sheet else "")]
+    out += [f"{x}: Close reference for the costume and props of <Subject 1>." for x in more]
+    out += [f"<Subject 2>: The performer to be exchanged, {old} of <Video 1>.",
+            "<Video 1>: The clip that is edited; it gives the performance, the location, the light and the camera."]
+    if keep_audio:
+        out.append("<Audio 1>: The sound of <Video 1>.")
+    out += ["", "summary:",
+            f"[video editing + reference generation{' + audio reuse' if keep_audio else ''}] <Subject 1> takes the part of "
+            "<Subject 2> in <Video 1>; the rest of the clip is unchanged.",
+            "", "retention_analysis:",
+            f"<Subject 1> (throughout [Shot 1]): fully_preserved, {traits} from <Picture 1>.",
+            "<Subject 2> (performance only): attribute_transfer, its place in the frame, movement and timing pass to <Subject 1>.",
+            "<Video 1> (location, light, camera, other people): fully_preserved."]
+    if keep_audio:
+        out.append("<Audio 1>: fully_copy.")
+    out += ["", "detailed_description:",
+            "[Shot 1] The framing and the camera path are those of <Video 1>. <Subject 1> is where <Subject 2> was, and moves, "
+            "turns and reacts in step with the original performance. Light and shadow of the location fall naturally on <Subject 1>.",
+            "", "overall_soundscape:", "The sound of <Audio 1>, from start to end." if keep_audio else "The natural sound of the location and of the movements.",
+            "", "non_diegetic_music:", "N/A"]
+    return "\n".join(out)
 
 
 _COMPLETE_PROMPT_RE = re.compile(r"<Video\s+\d+>|<Audio\s+\d+>|^\s*(subject_definitions:|integrated_multimodal_description:)",
@@ -772,22 +764,42 @@ PRESETS["ideo"] = [{"id": "ideo12"}]
 # Music video (tab_mv.py): the multi-ref mode once per part of a song; jobs are queued as "ref"
 _REF = {f["key"]: f for f in MODES["ref"]["fields"]}
 MODES["mv"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
-    dict(_REF["pics"], label="f_mv_pics"),
+    {"key": "cast", "type": "cast", "default": []},                    # [[picture, man / woman / animal]]
+    {"key": "sets", "type": "sets", "default": []},                    # [[picture, windows]], see mv_cast.py
     {"key": "song", "type": "file", "kind": "audio"},
     {"key": "voice", "type": "file", "kind": "audio", "optional": True},
     {"key": "lyric", "type": "file", "kind": "lyric", "optional": True},
     {"key": "subs", "type": "combo", "options": ["ktv", "plain", "off"], "default": "ktv"},
-    {"key": "singer_note", "type": "text", "default": ""},
+    {"key": "final_up", "type": "combo", "options": UPSCALERS, "default": "off"},
     {"key": "prompt_mode", "type": "combo", "options": ["auto", "custom"], "default": "auto"},
-    {"key": "light", "type": "combo", "options": ["disco", "concert", "neon", "warm", "off"], "default": "disco"},
+    {"key": "light", "type": "combo", "options": ["disco", "concert", "laser", "neon", "retro", "festival", "christmas", "starry", "aurora", "sunset", "moonlight", "spotlight", "arena", "cyber", "rain", "snow", "sakura", "firefly", "ocean", "fireworks", "warm", "candle", "off"], "default": "disco"},
     {"key": "scene_note", "type": "text", "default": ""},
     dict(_REF["refmods"]), dict(_REF["refmod_strength"]),
-    {"key": "singer_type", "type": "combo", "options": ["person", "animal"], "default": "person"},
     dict(_REF["window"], options=["124", "141", "294", "362"], default="141"), dict(_REF["ratio"], options=VIDEO_RATIOS, default="9:16"), dict(_REF["side"], default="544"),
     dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
     dict(_REF["pic_size"]),
 ]}
 PRESETS["mv"] = [dict(p) for p in PRESETS["ref"]]
+# Short drama (tab_drama.py): one multi-ref job per line of a script, driven by its recorded voice; queued as "ref"
+MODES["drama"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
+    {"key": "lines", "type": "file", "kind": "csv"},
+    {"key": "shots", "type": "file", "kind": "csv", "optional": True},
+    {"key": "shot_dir", "type": "file", "kind": "dir", "optional": True},
+    {"key": "wave_dir", "type": "file", "kind": "dir"},
+    {"key": "cast_dir", "type": "file", "kind": "dir"},
+    {"key": "chain", "type": "combo", "options": ["scene", "line"], "default": "scene"},
+    {"key": "chain_sec", "type": "float", "default": 60, "min": 5, "max": 300},
+    {"key": "drama_subs", "type": "combo", "options": ["burn", "srt", "off"], "default": "burn"},
+    {"key": "final_up", "type": "combo", "options": UPSCALERS, "default": "off"},
+    {"key": "bgm", "type": "files", "kind": "audio", "optional": True},
+    {"key": "bgm_vol", "type": "int", "default": 25, "min": 0, "max": 100},
+    {"key": "tail", "type": "float", "default": 0.3, "min": 0, "max": 5},
+    {"key": "min_sec", "type": "float", "default": 2.0, "min": 0.5, "max": 15},
+    dict(_REF["ratio"], options=["auto", *VIDEO_RATIOS], default="auto"), dict(_REF["side"], default="544"),
+    dict(_REF["window"]), dict(_REF["latent_up"]), dict(_REF["latent_scale"], default="x1.5"), dict(_REF["latent_denoise"]),
+    dict(_REF["pic_size"]),
+]}
+PRESETS["drama"] = [dict(p) for p in PRESETS["ref"]]
 # dance / motion / look LoRAs of the T8 music workflow (first pass); only the ones that are installed are filled in.
 # Its acceleration LoRAs are left out: the sampling preset already brings one.
 MV_LORAS = [("Dance Beat-Sync Slider.safetensors", 0.7), ("DANCE-minimax-h3.safetensors", 0.7),
@@ -835,6 +847,7 @@ COMMON_FIELDS = [
 EXT = {"refmod": (".safetensors",), "image": (".png", ".jpg", ".jpeg", ".webp", ".bmp"), "video": (".mp4", ".mov", ".mkv", ".webm", ".avi"),
        "audio": (".wav", ".mp3", ".flac", ".m4a", ".ogg")}
 EXT["lyric"] = (".lrc", ".srt")
+EXT["csv"] = (".csv", ".tsv", ".txt")
 EXT["media"] = EXT["image"] + EXT["video"] + EXT["audio"]
 EXT["upmedia"] = EXT["video"] + EXT["image"]
 EXT["latent"] = (".safetensors",)
@@ -1320,7 +1333,7 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         if not str(v.get("prompt") or "").strip() and edit:
             raise JobError("err_prompt")
         text = str(v.get("prompt") or "").strip()
-        if not edit and not is_complete_prompt(text):      # short description → Studio swap template
+        if not edit and not is_complete_prompt(text):      # short description → swap template
             text = swap_prompt_template(text, char_type=v.get("char_type") or "realistic",
                                         style=v.get("prompt_style") or "concise", keep_audio=(audio == "forced"),
                                         extra_count=max(0, len(pics) - 1))
@@ -1395,13 +1408,16 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
         if mode == "ref":
             pics, video = v.get("pics") or [], v.get("video") or ""
             rms = refmod_specs(v.get("refmods") or [], v.get("refmod_strength", 1.0), s)
-            if not pics and not video and not rms:
+            if v.get("first_pic"):                            # drama: the picture of the shot opens the clip
+                req["first_frame"] = A(v["first_pic"])
+            if not pics and not video and not rms and not v.get("first_pic") and not v.get("drama"):
                 raise JobError("err_ref_need")
             if rms:
                 req["refmods"] = rms
             ps = str(v.get("pic_size") or "auto")
             suf = "" if ps == "auto" else ":" + ps
-            req["refs"] = [A(p) + suf for p in pics] + ([A(video)] if video else []) \
+            win = v.get("pic_windows") or []                  # MV: the windows that see this picture, tela notation
+            req["refs"] = [A(p) + suf + (f":w{win[i]}" if i < len(win) and win[i] else "") for i, p in enumerate(pics)] + ([A(video)] if video else []) \
                 + ([A(v["audio_file"])] if v.get("audio_file") else []) \
                 + [A(p) + ":prompt" for p in (v.get("prompt_refs") or [])]
             # forced needs a real soundtrack: tela refuses a silent clip up front
@@ -2302,6 +2318,9 @@ class Queue:
             day = TEMP / "sheets" if preview else output_dir(self.s) / time.strftime("%Y%m%d")
             day.mkdir(parents=True, exist_ok=True)
             out = self._free_name(day / f"{'temp' if preview else mode}_{time.strftime('%H%M%S')}_{seed}{ext}")
+            if values.get("save_as"):                         # drama: named after the line, in the folder of the project
+                Path(values["save_as"]).parent.mkdir(parents=True, exist_ok=True)
+                out = self._free_name(Path(values["save_as"]))
             render_to = out
             if os.name == "nt" and not str(out).isascii():       # tela cannot write non-ASCII paths
                 tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
@@ -2318,8 +2337,9 @@ class Queue:
             self.on_event("queued", job)
         return ids
 
-    def submit_upscale(self, src: str, spec: str, extra: list[str] | None = None) -> str:
-        """Standalone upscale: tela render -i <video|image> --upscaler <spec> -o <out>  (FPS + audio kept)."""
+    def submit_upscale(self, src: str, spec: str, extra: list[str] | None = None, save_as: str = "", note: dict | None = None) -> str:
+        """Standalone upscale: tela render -i <video|image> --upscaler <spec> -o <out>  (FPS + audio kept).
+        `note`: more job values, for the tab that goes on with the result."""
         p = Path(src)
         if not p.is_file():
             raise JobError("err_upscale_src")
@@ -2328,6 +2348,9 @@ class Queue:
         day.mkdir(parents=True, exist_ok=True)
         tag = re.sub(r"[^\w.-]+", "_", spec.split(":")[0])
         out = self._free_name(day / f"{p.stem}_{tag}_{time.strftime('%H%M%S')}{'.png' if image else '.mp4'}")
+        if save_as:
+            Path(save_as).parent.mkdir(parents=True, exist_ok=True)
+            out = self._free_name(Path(save_as))
         render_to = out
         if os.name == "nt" and not str(out).isascii():
             tmp = Path(os.environ.get("TEMP", str(ROOT))) / "h3panel_out"
@@ -2339,7 +2362,7 @@ class Queue:
         plan = {"profile": {"checkpoint": "", "loras": []}, "req": {"upscaler": spec, "input": str(p),
                                                                    "frames": 1 if image else 0}}
         job = {"id": uuid.uuid4().hex[:8], "mode": "upscale", "seed": 0, "plan": plan, "cmd": cmd,
-               "values": {"prompt": f"{spec}  ←  {p.name}", "input": str(p), "upscaler": spec},
+               "values": {"prompt": f"{spec}  ←  {p.name}", "input": str(p), "upscaler": spec, **(note or {})},
                "out": str(out), "render_to": str(render_to), "status": "queued",
                "created": time.strftime("%Y-%m-%d %H:%M:%S")}
         with self.cond:
@@ -2680,20 +2703,19 @@ class Queue:
         return ascii_path(pp["frame0"], self.s) if os.name == "nt" else pp["frame0"]
 
     def _prep_guide(self, job: dict, emit) -> str:
-        """Tela-H3-Studio step 1/2: ffmpeg centre-crop the guide to the output size at 24 fps (optional blur)."""
+        """ffmpeg: centre-crop the guide to the output size at 24 fps (optional blur)."""
         pp = job["plan"]["prep"]
         ff = _ff_tool("ffmpeg", self.s)
         if not ff:
             emit("ffmpeg not found (PATH or next to tela.exe)")
             return ""
         w, h = pp["w"], pp["h"]
-        crop = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
-        if pp.get("blur") == "full_body":
-            vf = f"{crop},split[main][tmp];[tmp]crop=iw*0.68:ih*0.76:iw*0.16:ih*0.10,avgblur=22[blur];[main][blur]overlay=W*0.16:H*0.10"
-        elif pp.get("blur") == "face":
-            vf = f"{crop},split[main][tmp];[tmp]crop=iw*0.56:ih*0.42:iw*0.22:ih*0.08,avgblur=26[blur];[main][blur]overlay=W*0.22:H*0.08"
-        else:
-            vf = crop
+        vf = f"scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},setsar=1"
+        part = {"full_body": (0.70, 0.80, 0.08), "face": (0.50, 0.40, 0.06)}.get(pp.get("blur"))
+        if part:                                              # hide the performer: blur a centred box (width, height, top)
+            pw, ph, top = part
+            vf += (f",split[base][copy];[copy]crop=iw*{pw}:ih*{ph}:(iw-ow)/2:ih*{top},gblur=sigma=24[soft];"
+                   f"[base][soft]overlay=(W-w)/2:H*{top}")
         t = (["-ss", f"{pp['start']:.2f}"] if pp.get("start") else []) + ["-t", f"{pp['seconds'] + 0.1:.2f}"]
         job["stage"] = "preparing"
         self.on_event("stage", job)

@@ -9,7 +9,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import messagebox, ttk
 
-from . import core, mv
+from . import core, mv, mv_cast
 from .widgets import ModeForm, open_path
 
 RED, GREEN, BLUE, GREY = "#c00", "#080", "#06c", "#888"
@@ -44,7 +44,7 @@ class MvForm(ModeForm):
 
     def set_values(self, v: dict) -> None:
         self.mv.m = {}                                         # so that a new window length does not touch the old list
-        super().set_values(v)
+        super().set_values(mv_cast.from_old(v))
         self.mv.restore(v.get("mv"))
 
     def submit(self) -> None:
@@ -66,6 +66,8 @@ class MvPanel(ttk.Frame):
         self.form, self.app, self.t = form, form.app, form.t
         self.m: dict = {}                                     # see mv.analyse
         self.busy, self._filling, self._i, self._later, self.test = False, False, -1, None, ""
+        self._lacking = False
+        self._stage: list = []                                 # who and where per window, see mv.on_screen
         self._last = 0.0                                      # time of the last queued run
 
         a = ttk.Frame(self)
@@ -83,7 +85,7 @@ class MvPanel(ttk.Frame):
 
         box = ttk.Frame(self)
         box.pack(fill="both", expand=True, pady=(4, 0))
-        cols = (("n", 40), ("t", 140), ("shot", 110), ("lyr", 260), ("act", 320))
+        cols = (("n", 40), ("t", 140), ("shot", 110), ("who", 110), ("set", 110), ("lyr", 240), ("act", 240))
         self.tv = ttk.Treeview(box, columns=[c for c, _ in cols], show="headings", height=8, selectmode="extended")
         for c, w in cols:
             wide = c in ("lyr", "act")
@@ -101,6 +103,10 @@ class MvPanel(ttk.Frame):
         self.shot = ttk.Combobox(e, state="readonly", width=14, values=[self.t("mv_shot_" + k) for k in mv.SHOTS])
         self.shot.pack(side="left", padx=(4, 10))
         self.shot.bind("<<ComboboxSelected>>", lambda _e: self._set_shot())
+        ttk.Label(e, text=self.t("mv_c_who")).pack(side="left")
+        self.who = ttk.Combobox(e, state="readonly", width=18)
+        self.who.pack(side="left", padx=(4, 10))
+        self.who.bind("<<ComboboxSelected>>", lambda _e: self._set_who())
         ttk.Label(e, text=self.t("mv_c_act")).pack(side="left")
         ttk.Label(e, text=self.t("mv_act_hint"), foreground=GREY).pack(side="right")
         self.act = tk.StringVar()
@@ -121,11 +127,15 @@ class MvPanel(ttk.Frame):
         self.tx.bind("<<Modified>>", self._typed)
         self.tx.bind("<<Paste>>", self._pasted)
 
-        for key in ("singer_note", "prompt_mode", "light", "scene_note", "singer_type"):     # the automatic prompt follows the settings
+        for key in ("prompt_mode", "light", "scene_note"):     # the automatic prompt follows the settings
             form.widgets[key].trace_add("write", lambda *_: self._soon())
         form.widgets["window"].trace_add("write", lambda *_: self._relay())
-        form.widgets["pics"].on_change = self._soon
-        self._text = ("", 0, 0)
+        self.cast, self.sets = form.widgets["cast"], form.widgets["sets"]
+        self.cast.on_change = self._cast_changed
+        self.sets.on_change = self._soon
+        self.sets.picked = lambda: mv_cast.spec_of(self.picked())
+        self._cast_changed()
+        self._text = ("",)
         form.prompt.bind("<<Modified>>", self._prompt_changed)
         self.app.on_event(self._event)
 
@@ -142,7 +152,12 @@ class MvPanel(ttk.Frame):
         """Another window length: the same song in other windows; shots and actions stay at their time."""
         win = self.form.widgets["window"].get()
         if self.rows() and win.isdigit() and win != self.m["win"]:
+            old, kept = self.rows(), self.m.setdefault("kept_sets", {})
+            kept[self.m["win"]] = self.sets.get()
             mv.lay_out(self.m, win)
+            was = dict(kept.get(win) or [])                    # a length used before: the windows as they were
+            for r in self.sets.rows:                           # the sets stay at their part of the song as well
+                r["var"].set(was[r["path"]] if r["path"] in was else mv_cast.remap(r["var"].get(), old, self.rows()))
             self.fill(0)
             self._soon()
 
@@ -150,6 +165,33 @@ class MvPanel(ttk.Frame):
         if self.form.prompt.edit_modified():                   # typed, pasted, dropped or loaded
             self.form.prompt.edit_modified(False)
             self._soon()
+
+    def _called(self, i: int, kind: str) -> str:
+        """男1, 女2, 動物3 …: the number is that of <Subject N> and <Picture N>."""
+        return f"{self.t('mv_kind_' + kind) if kind else self.t('f_cast')}{i + 1}"
+
+    def _people(self) -> list:
+        return mv_cast.people({"cast": self.cast.get()})
+
+    def _cast_changed(self) -> None:
+        cast = self._people()
+        self.sets.number_from(len(cast) + 1)
+        self._who = ["", *(c[0] for c in cast), *([mv_cast.ALL] if len(cast) > 1 else [])]
+        self.who.configure(values=[self.t("mv_who_auto"), *(f"{self._called(i, k)}  {Path(p).stem}" for i, (p, k) in enumerate(cast)),
+                                   *([self.t("mv_who_all")] if len(cast) > 1 else [])])
+        self._check_kinds()
+        self._soon()
+
+    def _check_kinds(self) -> None:
+        """The lyrics name a voice that no character has."""
+        marks = {x[2] for x in self.m.get("sung") or [] if len(x) > 2}
+        cast = self._people()
+        lacks = [k for k in sorted(marks - {"", "all"}) if mv_cast.voice(cast, k) is None] if cast else []
+        if lacks:
+            self.say("mv_no_kind", RED, kind=" / ".join(k if k.isdigit() else self.t("mv_kind_" + k) for k in lacks))
+        elif self._lacking:
+            self.say("mv_hint", GREY)
+        self._lacking = bool(lacks)
 
     def _soon(self) -> None:
         if self._later:
@@ -170,12 +212,20 @@ class MvPanel(ttk.Frame):
     # ---- list
     def _row(self, n: int) -> tuple:
         r, parts = self.rows()[n], self._parts()
+        cast, sets = self._people(), self.sets.get()
+        who, place = self._stage[n] if n < len(self._stage) else ([], -1)
+        names = "" if r["shot"] == "scene" else " + ".join(self._called(i, cast[i][1]) for i in who if i < len(cast))
+        place = f"{self.t('mv_set')}{len(cast) + place + 1}  {Path(sets[place][0]).stem}" if 0 <= place < len(sets) else ""
         words = " / ".join(x for t, x in self.m["lines"] if r["a"] <= t * FPS < r["b"])
-        return n + 1, f"{clock(r['a'])} – {clock(r['b'])}", self.t("mv_shot_" + r["shot"]), words, \
+        return n + 1, f"{clock(r['a'])} – {clock(r['b'])}", self.t("mv_shot_" + r["shot"]), names, place, words, \
             self.t("mv_by_hand") if r["prompt"] else \
             self.t("mv_part", n=min(n + 1, len(parts))) if parts else r["act"]
 
+    def _plan(self) -> None:
+        self._stage = mv.on_screen(self.m, {"cast": self.cast.get(), "sets": self.sets.get()}) if self.rows() else []
+
     def fill(self, select: int = 0) -> None:
+        self._plan()
         self.tv.delete(*self.tv.get_children())
         for n in range(len(self.rows())):
             self.tv.insert("", "end", iid=str(n), values=self._row(n))
@@ -185,6 +235,7 @@ class MvPanel(ttk.Frame):
         self._show()
 
     def refresh_rows(self) -> None:
+        self._plan()
         for n in range(len(self.rows())):
             self.tv.item(str(n), values=self._row(n))
 
@@ -226,6 +277,8 @@ class MvPanel(ttk.Frame):
         r = self.rows()[self._i] if sel else None
         self._filling = True
         self.shot.set(self.t("mv_shot_" + r["shot"]) if r else "")
+        who = r.get("who", "") if r else ""
+        self.who.set(self.who["values"][self._who.index(who) if who in self._who else 0] if r else "")
         self.act.set(r["act"] if r else "")
         self._filling = False
         self._show_prompt()
@@ -288,10 +341,10 @@ class MvPanel(ttk.Frame):
         if text != self._text[0] and mv.is_own(text) and not mv.is_own(self._text[0]):
             self.form.widgets["prompt_mode"].set("custom")     # a finished prompt was pasted: use it as it is
         parts = self._parts()
-        state = (text, len(self.rows()), len(parts))
+        state = (text, len(self.rows()), len(parts), self.cast.get(), self.sets.get())
         if self.rows() and state != self._text:
             self.refresh_rows()
-            if parts:
+            if parts and state[:3] != self._text[:3]:
                 self._say_parts(len(parts), len(self.rows()))
         self._text = state
         self._show_prompt()
@@ -305,6 +358,12 @@ class MvPanel(ttk.Frame):
     def _set_shot(self) -> None:
         for n in self.picked():
             self.rows()[n]["shot"] = mv.SHOTS[self.shot.current()]
+        self.refresh_rows()
+        self._show_prompt()
+
+    def _set_who(self) -> None:
+        for n in self.picked():
+            self.rows()[n]["who"] = self._who[self.who.current()]
         self.refresh_rows()
         self._show_prompt()
 
@@ -354,6 +413,7 @@ class MvPanel(ttk.Frame):
         self._relay()                                          # the window length may have been changed meanwhile
         self.say("mv_cut_ok" if m["rests"] else "mv_no_rest", GREEN if m["rests"] else RED, n=len(m["rows"]), w=m["win"],
                  sec=f"{m['total'] / FPS:.1f}", q=len(m["rests"]))
+        self._check_kinds()
         self.form.save_state()
         self._soon()
         return None
@@ -373,7 +433,7 @@ class MvPanel(ttk.Frame):
         out = mv.job_values(self.m, first, last, v, self.folder(), self.app.settings)
         out["mv_run"] = "test" if some else "film"
         # several songs can wait in the queue: each run carries what its MV file needs
-        out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs")}, "rests": self.m["rests"], "total": self.m["total"]}
+        out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs", "cast", "final_up")}, "rests": self.m["rests"], "total": self.m["total"]}
         return out
 
     def _submit(self, some: list[int] | None) -> None:
@@ -382,6 +442,9 @@ class MvPanel(ttk.Frame):
             return None
         try:
             v = self.job(some)
+            up = v["mv_job"]["final_up"]
+            if not some and up not in ("", "off"):
+                core.resolve_upscaler(up, self.app.settings)       # a missing model is reported now, not after the song
             self.app.queue.submit("ref", v)
         except core.JobError as e:
             return self.form._err(e)
@@ -404,6 +467,15 @@ class MvPanel(ttk.Frame):
             return self.say("mv_run_" + name)
         if kind == "removed" or job.get("cancel") or job.get("status") == "cancelled":
             return self.say("mv_stopped", GREY)
+        if name == "up":
+            if job.get("status") != "done":
+                return self.say("mv_up_failed", RED)
+            v, m = job["values"]["mv_job"], job["values"]["mv_m"]
+            m["film"]["up"] = {"out": job["out"], "spec": job["values"]["upscaler"]}
+            if (self.m.get("film") or {}).get("out") == m["film"]["out"]:
+                self.m["film"] = m["film"]
+                self.form.save_state()
+            return self._export(m, v)
         if job.get("status") != "done":
             return self.say("mv_failed", RED)
         if name == "test":
@@ -418,7 +490,7 @@ class MvPanel(ttk.Frame):
         return self._export(m, v)
 
     def open_clip(self) -> None:
-        for p in (self.test, (self.m.get("film") or {}).get("mv"), (self.m.get("film") or {}).get("out")):
+        for p in (self.test, (self.m.get("film") or {}).get("mv"), ((self.m.get("film") or {}).get("up") or {}).get("out"), (self.m.get("film") or {}).get("out")):
             if p and Path(p).is_file():
                 return open_path(p)
         return None
@@ -435,10 +507,21 @@ class MvPanel(ttk.Frame):
 
     def _export(self, m: dict, v: dict) -> None:
         """MV file: lyrics on the picture and / or the full song. Runs by itself after a whole song, when there is something to do."""
-        film = m["film"]
+        film, spec = m["film"], v.get("final_up") or "off"
+        up = film.get("up") or {}
+        if spec == "off":
+            film.pop("up", None)
+        elif up.get("spec") != spec or not Path(up.get("out") or "?").is_file():
+            film.pop("up", None)
+            try:                                               # generate → upscale → subtitles
+                self.app.queue.submit_upscale(film["out"], spec, note={"mv_run": "up", "mv_job": {k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs", "cast", "final_up")},
+                                                                       "mv_m": {"rests": m["rests"], "total": m["total"], "film": dict(film)}})
+            except core.JobError as e:
+                return self.form._err(e)
+            return self.say("mv_upscaling")
         if not mv.needs_finish(v):
             film.pop("mv", None)
-            self.say("mv_plain_ok", GREEN, name=Path(film["out"]).name)
+            self.say("mv_plain_ok", GREEN, name=Path(mv.picture_of(film)).name)
             return None
         self.busy = True
         self.say("mv_joining")

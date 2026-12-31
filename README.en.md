@@ -1,4 +1,4 @@
-# H3 Panel 2026-12-30.6 MV
+# H3 Panel 2026-12-31 MV
 
 [繁體中文](README.md) | **English**
 
@@ -36,6 +36,7 @@ No ComfyUI to start, no web page to open. One window for images, text to video, 
 | **Models stay loaded** | Uses `tela serve` by default: checkpoint and LoRAs load once and every following job starts right away; it restarts only when a setting changes |
 | **Four generation modes** | Image (H3-Image, several references), text to video (T2VA), first/last frame (I2VA / L2VA / FL2VA), multi-reference / swap (Ref2VA) |
 | **Lip-synced MV** | A whole song in one tela run with a fixed window length; shot and action can be set per window, and tela blends the windows |
+| **Drama** | Reads a lines CSV, voices and character pictures, renders the lines of one place as one windowed clip, then FFmpeg adds subtitles from the CSV and music and joins the episode |
 | **Multiple LoRAs** | Any number in a chain, strength without limits (negative values work for slider LoRAs), modes auto / fold / branch / ref |
 | **Prompt optimizer** | Sends a short description plus the reference pictures to the T8 node and puts the H3-format prompt back; works with any OpenAI-compatible API, local or online |
 | **Saved setups** | Every tab can save its whole form (prompt, files, models, LoRAs, size) under a name and load it again |
@@ -135,7 +136,8 @@ Press **Apply**, then **Check environment**: it shows the tela path, the models 
 | Text to video | — | ratio, short side, seconds, sound, windows |
 | First/last frame | first frame, last frame (either is enough, the same picture twice = loop) | ratio (auto follows the first frame), seconds |
 | Multi-ref / swap | reference pictures, video, audio | sound (forced = original sound), windows |
-| MV | singer picture, scene picture, full song; optional vocal-only track and lyrics (LRC / SRT) | window length (124 / 141 / 294 / 362), ratio, short side, second-pass upscale; ① lay out windows → try a few → Add to queue for the whole song. Use a virtual singer of your own design |
+| MV | character and set pictures (several possible), full song; optional vocal-only track and lyrics (LRC / SRT) | window length (124 / 141 / 294 / 362), ratio, short side, second-pass upscale; ① lay out windows → try a few → Add to queue for the whole song. Use a virtual singer of your own design |
+| Drama | lines CSV, shots CSV, folders of shot (background) pictures, voices and character pictures; optional background music | rendering (scene / line), longest clip, common style, pause after a line, ratio, short side, episode subtitles |
 | Viggle swap / edit | guide video (canvas), character picture (required for swap) | swap / edit, seconds (0 = whole clip, up to 600), windows for long clips, guide / output resolution, keyframe anchors `--pins` |
 
 Frame counts are rounded to the `17k+5` H3 needs (24 fps).
@@ -305,6 +307,27 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 
 ## Changelog
 
+### 20261231
+- New "Drama" tab: choose the lines CSV (label, tone, text), the shots CSV (label, picture description, characters) and the folders of shot pictures, voices and character pictures. Files are matched by their `number_character` name; the voice of every line drives the picture
+- Drama rendering `scene`: neighbouring lines become one clip in a single windowed command, and one character speaking several lines in a row stays in one unbroken shot. Selected neighbouring lines always become one clip; the whole script is divided by "Longest clip"; every window only gets the character and background pictures it uses; `line`: one clip per line, the narrator starts from the shot picture
+- Drama character pictures are named `<character>.png`; missing ones are listed when the project is read and again before anything is rendered
+- Drama backgrounds are shared: lines whose shots CSV describes the same place use one background picture; without one the place is made straight from the words of the CSV
+- Drama, kinds of lines: dialogue is lip-synced by its character; inner monologue keeps the lips closed with the voice off screen; under narration the characters of that line only act and the voice is off screen; system notices and chapter titles are off-screen voices too
+- Drama: try a few selected lines first, or press "Add to queue" for all unfinished lines; after an interruption the same button goes on with what is missing. The shot of every line can be edited, and a line rendered again replaces its part when the episode is joined
+- Drama subtitles: generated clips carry none. Joining lets FFmpeg burn in the text of the CSV (chapter and system texts centred) and also saves an SRT; SRT only or none can be chosen. Background music can be added and is lowered while somebody speaks
+- MV and Drama: new "Final upscale" (RelayVSR / SeedVR2). The order is always generate, upscale, then burn in the subtitles, which are drawn for the upscaled size; Drama upscales clip by clip, skips finished ones and can be resumed
+- Drama sample in `samples/drama`: a lines CSV and a shots CSV with 10 lines of every kind
+- MV: separate lists for characters and sets, several pictures each. Choose man / woman / animal behind a character (instead of the former singer type and note); the sets go on in the same count, and number N is `<Subject N>` and `<Picture N>` in every window. Give the windows of a set behind it (e.g. `1-8, 20`, empty = automatic); older setups are converted
+- MV: changing characters and sets: every window only gets the pictures it uses (tela `--ref picture:w0-2`), and the song is still one windowed run; in automatic mode the change happens at windows without singer
+- MV duets: the number of a character (`1:`, `2:`) or `M:`, `F:`, `Both:` at the start of a lyrics line changes the singer, and karaoke text is blue (men), pink (women), green (animals) or gold (both); the singer can also be set per window. Both singers in one picture is experimental
+- MV: only close, medium and empty-set shots; the distant full-body shot, which deformed easily, is gone. "Dance only" is a medium shot, the moves stay on the spot and the camera no longer pulls back
+- MV: with a lyrics file, windows without lyrics (intro, interlude, ending) become "Scene only" automatically
+- MV: 22 stage lights instead of 4 (laser, spotlight, arena, cyber, rain, snow, sakura, firefly, ocean, fireworks, starry, aurora, sunset, moonlight, christmas and more); loud parts of the song get the stronger light
+- Karaoke subtitles: spaces between every Chinese character in the lyrics are removed, so the text keeps its size
+- The project is now under the MIT License (`LICENSE`)
+- The prompt optimizer uses tela's official guide (`models/minimax-h3.md` in [skills/tela](https://github.com/sfumato-ai/tela/tree/main/skills/tela)): downloaded on first use, renewed weekly, and the saved copy is used offline; text to video now uses the six-section format too, as the guide says
+- All prompt templates for Viggle swap / edit and H3 Image rewritten
+
 ### 20261230.6
 
 **MV tab**
@@ -397,11 +420,11 @@ The full notes are in the [Chinese README](README.md#版本紀錄).
 
 ## License and credits
 
-- Code of this project: fill in `LICENSE` according to the license you choose when publishing (MIT, for example).
-- **tela** belongs to [sfumato-ai](https://github.com/sfumato-ai/tela) and is used under its license; this repo does not distribute the tela binary.
+- The code of this project is under the [MIT License](LICENSE). The items below are not part of it and keep their own licenses; MIT covers only the code in this repo.
+- **tela** belongs to [sfumato-ai](https://github.com/sfumato-ai/tela) and is under the Business Source License 1.1: free for personal non-commercial use and for those below USD 1 million in revenue and funding; above that a commercial license from its owner is needed. This repo distributes neither the tela binary nor its documents; the [tela guide](https://github.com/sfumato-ai/tela/tree/main/skills/tela) used by the prompt optimizer is downloaded from its GitHub into `data/guides/` when needed.
 - **The T8 prompt node** belongs to [T8mars](https://github.com/T8mars/comfyui-minimax-h3-prompt-enhancer-T8) (All rights reserved); this repo contains and distributes none of its code or templates. Install it yourself and follow its terms.
 - **MiniMax-H3** weights are used under the licenses of their publishers.
-- **Viggle swap / edit, RefMod and live preview** follow the workflow of panxxpan's [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/) v0.4.8: guide cropping and 24 fps alignment with FFmpeg, `--remake on` with the swap / edit knots, `--pins` / `--keyframe-until`, the output size ladder, the swap prompt templates, the visual analysis of who is replaced by whom, the rules for edit prompts, `tela refmod` and `--preview on`. H3 Panel is an independent implementation (Tkinter) and contains no Tela-H3-Studio code; please refer to the original project for its features and usage notes.
+- **Viggle swap / edit, RefMod and live preview** follow the workflow of panxxpan's [Tela-H3-Studio](https://github.com/panxxpan/Tela-H3-Studio/releases/) v0.4.8: guide cropping and 24 fps alignment with FFmpeg, `--remake on` with the swap / edit knots, `--pins` / `--keyframe-until`, the output size ladder, the visual analysis of who is replaced by whom, `tela refmod` and `--preview on`. H3 Panel is an independent implementation (Tkinter) and contains no Tela-H3-Studio code or prompt texts; that project has a license of its own (no resale). Please refer to the original project for its features and usage notes.
 - Sampling presets (Turbo 8-step sigmas, Pika 6 steps, frame rules) follow FX-FeiHou's [H3-tela Studio](https://github.com/FX-FeiHou/H3-tela-Studio).
 - Loading the T8 node with a ComfyUI stand-in follows T8 Prompt Studio.
 

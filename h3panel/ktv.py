@@ -9,11 +9,19 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from . import mv
+from . import mv, mv_cast
 
 STAMP = re.compile(r"<(\d+):(\d+(?:[.:]\d+)?)>")
 TOKEN = re.compile(r"[A-Za-z0-9À-ɏ'’\-]+[^\w\s]*\s*|[^\s]\s*")       # a Latin word or a single character
 SLOWEST = 0.9                                                             # seconds per character at most
+
+
+def _close_up(text: str) -> str:
+    """Lyrics written with a space after every Chinese character: without those spaces."""
+    bare = STAMP.sub("", text)
+    if len(re.findall(r"[\u3040-\u9fff] (?=[\u3040-\u9fff])", bare)) < 2 or re.search(r"[\u3040-\u9fff]{2}", bare):
+        return text
+    return re.sub(r"(?<=[\u3040-\u9fff]) (?=[\u3040-\u9fff])", "", text)
 
 
 def _sec(a: str, b: str) -> float:
@@ -29,8 +37,8 @@ def tokens(text: str) -> list[tuple[str, float]]:
     return out
 
 
-def timed(path: str, rests: list, total: float) -> list[tuple[float, float, list[tuple[str, float]]]]:
-    """[(start, end, [(text, seconds)])] of every line."""
+def timed(path: str, rests: list, total: float) -> list[tuple[float, float, list[tuple[str, float]], str]]:
+    """[(start, end, [(text, seconds)], who sings: man / woman / all / "")] of every line."""
     raw = mv.lyric_text(path)
     lines: list[tuple[float, float | None, str]] = []
     if Path(path).suffix.lower() == ".srt":
@@ -41,16 +49,20 @@ def timed(path: str, rests: list, total: float) -> list[tuple[float, float, list
         off = mv.lrc_offset(raw)
         for line in raw.splitlines():
             tags = re.findall(r"\[(\d+):(\d+(?:[.:]\d+)?)\]", line)
-            words = re.sub(r"\[[^\]]*\]", "", line).strip()
+            words = re.sub(r"\[(?!男|女|合)[^\]]*\]", "", line).strip()
             first = _sec(*tags[0]) if tags else 0.0
             for a, b in tags:
                 shift = _sec(a, b) - first - off                          # a repeated line: its word times move with it
                 lines.append((max(0.0, _sec(a, b) - off), None, STAMP.sub(
                     lambda s, d=shift: f"<0:{max(0.0, _sec(s[1], s[2]) + d):.3f}>", words)))
     lines.sort(key=lambda x: x[0])
-    out = []
+    out, who = [], ""
     for i, (a, b, text) in enumerate(lines):
         after = next((x[0] for x in lines[i + 1:] if x[0] > a + 0.05), total)      # an empty line ends the one before
+        lead = STAMP.match(text)                                             # 男: may stand behind the first word time
+        mark, rest = mv_cast.mark_of(text[lead.end():] if lead else text)
+        who = mark or who
+        text = _close_up((lead[0] if lead else "") + rest)
         plain = STAMP.sub("", text).strip()
         if not plain or a >= total:
             continue
@@ -69,9 +81,9 @@ def timed(path: str, rests: list, total: float) -> list[tuple[float, float, list
                 lead = STAMP.split(text)[0]                               # words before the first stamp
                 words = ([(lead, max(0.0, start - a))] if lead.strip() else []) + words
                 start = a if lead.strip() else start
-                out.append((start, start + sum(d for _, d in words), words))
+                out.append((start, start + sum(d for _, d in words), words, who))
                 continue
-        out.append((a, end, [(w, (end - a) * k / weight) for w, k in parts]))
+        out.append((a, end, [(w, (end - a) * k / weight) for w, k in parts], who))
     return out
 
 
@@ -84,7 +96,11 @@ def _wide(text: str) -> float:
     return sum(0.55 if ord(c) < 0x2E80 else 1.0 for c in text)
 
 
-def ass(lines: list, w: int, h: int, fill: bool = True, font: str = "Microsoft JhengHei") -> str:
+# colour of the sung words (BGR): blue, pink, gold; numbered characters: mv_cast.inks
+VOICES = {"": "FFB030", "man": "FFB030", "woman": "B469FF", "all": "4AD2FF"}
+
+
+def ass(lines: list, w: int, h: int, fill: bool = True, font: str = "Microsoft JhengHei", inks: dict | None = None) -> str:
     """fill: karaoke, two lines in turn; otherwise one plain line at a time."""
     size = round(min(w / 13, h / 11))
     edge, low = round(w * 0.05), round(h * 0.06)
@@ -98,11 +114,12 @@ def ass(lines: list, w: int, h: int, fill: bool = True, font: str = "Microsoft J
         head += f"Style: {name},{font},{size},{sung},&H00FFFFFF,{look},{align},{edge},{edge},{up},1\n"
     rows = ["", "[Events]", "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text"]
     free, slot, gone = [0.0, 0.0], 0, -99.0
-    for i, (a, b, words) in enumerate(lines):
+    ink = {**VOICES, **(inks or {})}
+    for i, (a, b, words, who) in enumerate(lines):
         text = "".join(t for t, _ in words).strip()
         nxt = lines[i + 1][0] if i + 1 < len(lines) else b + 9
         fit = min(1.0, (w - 2 * edge) / size / max(1.0, _wide(text)))
-        tag = f"\\fs{int(size * fit)}" if fit < 1 else ""
+        tag = (f"\\fs{int(size * fit)}" if fit < 1 else "") + (f"\\1c&H{ink.get(who, VOICES[""])}&" if who else "")
         clean = lambda t: t.replace("\\", "/").replace("{", "(").replace("}", ")")  # noqa: E731
         if not fill:
             rows.append(f"Dialogue: 0,{_clock(a)},{_clock(min(b + 0.3, max(b, nxt)))},A,,0,0,0,,{{{tag}}}{clean(text)}".replace("{}", ""))

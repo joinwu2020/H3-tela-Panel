@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""MiniMax-H3 official prompt-writing guides (references/base-en.txt, ref-en.txt) as an LLM system prompt,
-with the exact number of `||` window beats H3 Panel will render, plus output validation and one repair pass.
-Independent implementation (same route / alignment-line rules as the official guide)."""
+"""Prompts by the MiniMax-H3 guide of tela (skills/tela/models/minimax-h3.md) as an LLM system prompt, with the exact
+number of `||` window beats H3 Panel will render, plus output validation and one repair pass."""
 from __future__ import annotations
 
 import math
@@ -10,8 +9,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-SKILL_DIR = Path(__file__).resolve().parent / "skills" / "h3-prompt-writing"
-BASE_SECTIONS = ("integrated_multimodal_description", "overall_soundscape", "non_diegetic_music")
+GUIDE_URL = "https://raw.githubusercontent.com/sfumato-ai/tela/main/skills/tela/models/minimax-h3.md"
 REF_SECTIONS = ("subject_definitions", "summary", "retention_analysis", "detailed_description",
                 "overall_soundscape", "non_diegetic_music")
 
@@ -19,18 +17,17 @@ REF_SECTIONS = ("subject_definitions", "summary", "retention_analysis", "detaile
 @dataclass(frozen=True)
 class Route:
     kind: str            # T2VA | I2VA | FL2VA | L2VA | Ref2VA
-    guide: str
     sections: tuple[str, ...]
 
 
 def route_for(mode: str, values: dict[str, Any]) -> Route:
     if mode == "ref":
-        return Route("Ref2VA", "references/ref-en.txt", REF_SECTIONS)
+        return Route("Ref2VA", REF_SECTIONS)
     first, last = bool(values.get("first")), bool(values.get("last"))
     kind = "FL2VA" if first and last else "I2VA" if first else "L2VA" if last else "T2VA"
     if kind != "T2VA":
-        return Route(kind, "", ())                    # keyframes: tela's compact prompt, see keyframe_system_prompt
-    return Route(kind, "references/base-en.txt", BASE_SECTIONS)
+        return Route(kind, ())                    # keyframes: tela's compact prompt, see keyframe_system_prompt
+    return Route(kind, REF_SECTIONS)               # tela: six sections for text to video as well
 
 
 def plan_windows(values: dict[str, Any]) -> tuple[int, int, float, float]:
@@ -85,36 +82,65 @@ def _validate_keyframe(t: str) -> list[str]:
         errs.append("mentions the images (<Picture N> / 'the first image'); keyframes are unlabeled")
     if "||" in t:
         errs.append("contains '||'")
-    if re.search(r"(?im)^\s*(" + "|".join(sorted({*BASE_SECTIONS, *REF_SECTIONS})) + r")\s*:", t) or re.search(r"\[Shot\s*\d", t):
+    if re.search(r"(?im)^\s*(" + "|".join(sorted({*REF_SECTIONS, "integrated_multimodal_description"})) + r")\s*:", t) or re.search(r"\[Shot\s*\d", t):
         errs.append("uses section headers or [Shot N]")
     if len(re.sub(r"(?s)<d>.*?</d>", "", t).split()) > 130:
         errs.append("is longer than 3 sentences / 90 words")
     return errs
 
 
-TASKS = {   # per-route task wording (Tela-H3-Studio comfy_llm.run_polish_prompt / run_ai_write_prompt)
-    "Ref2VA": "Rewrite the user's multi-reference video draft into a complete MiniMax-H3 Ref2VA 6-section prompt. "
-              "Keep all <Picture N>, <Video N>, <Audio N> and <Subject N> tags consistent.",
-    "T2VA": "Rewrite the user's draft into a complete MiniMax-H3 T2VA prompt with concrete camera moves, continuous "
-            "physical actions and synchronized sound.",
+def guide_text() -> str:
+    """tela's guide, sections 1 to 8 (from 9 on it is about checkpoints and hardware). It is not part of this program:
+    fetched from tela's repository when needed, kept in data/ and renewed after a week. Without a connection the copy in
+    data/ is used, or the short notes below."""
+    import requests
+    import time
+    from . import core
+    kept = core.DATA / "guides" / "tela-minimax-h3.md"
+    if not kept.is_file() or time.time() - kept.stat().st_mtime > 7 * 86400:
+        try:
+            r = requests.get(GUIDE_URL, timeout=20)
+            r.raise_for_status()
+            text = re.split(r"(?m)^## 9\. ", r.content.decode("utf-8"))[0].strip()
+            if "retention_analysis" not in text:
+                raise ValueError("not the guide")
+            kept.parent.mkdir(parents=True, exist_ok=True)
+            kept.write_text(text, encoding="utf-8")
+        except (requests.RequestException, OSError, ValueError):
+            pass
+    return kept.read_text(encoding="utf-8") if kept.is_file() else SHORT_GUIDE
+
+
+SHORT_GUIDE = """The prompt has six parts.
+subject_definitions: one line per label. <Subject N> is a person or thing, <Scene N> a place; <Picture N>, <Video N> and <Audio N> are attached files. Say what each label stands for and which file, if any, it comes from.
+summary: first the kind of task in square brackets, e.g. [reference generation], then the whole video in a sentence or two.
+retention_analysis: per label, the shots it appears in and how it is used: fully_preserved, attribute_transfer, newly_generated or, for sound, fully_copy.
+detailed_description: the video shot by shot, beginning with [Shot 1]: shot size, angle, position, light, movement of people and camera, sound at that moment. Use the labels, not names.
+overall_soundscape: ambience and sounds of movement.
+non_diegetic_music: music only the audience hears, or N/A."""
+
+TASKS = {
+    "Ref2VA": "Turn the user's notes into a finished prompt for a video made from reference files. A tag such as <Picture 1>, "
+              "<Video 1> or <Audio 1> always means the same file.",
+    "T2VA": "Turn the user's notes into a finished prompt for a video made from text alone: clear camera work, movement that "
+            "flows on, and sound that fits it. There are no attached files, so describe the look of every subject in "
+            "subject_definitions and write no <Picture N>, <Video N> or <Audio N>.",
 }
 
 
 def runtime_rules(route: Route, eff: float) -> str:
-    """Official pacing / shot / dialogue / sound rules (Studio _build_h3_video_prompt_rules)."""
-    body = "detailed_description" if route.kind == "Ref2VA" else "integrated_multimodal_description"
-    return (
-        "Pace camera motion, physical actions and dialogue naturally for this exact duration without repeating scenes. "
-        f"Start {body} with '[Shot 1]' stating the visual style and the opening framing (no timestamp on Shot 1). "
-        "If a scene cut happens, write '[Shot 2] At 00:xx.xxx, the camera cuts to ...' with strictly increasing timestamps. "
-        "Dialogue: ONLY write spoken lines when the user's notes mention speech, dialogue, talking or give lines; never "
-        "invent dialogue for silent shots. When there is dialogue, use stable speaker IDs and exactly this format: "
-        "(S1) says: <d>[Chinese] verbatim line</d> (or <d>[English] ...</d>). Keep each line short (6-16 Chinese "
-        "characters or 3-8 English words), one speaker per shot, never let a line cross a shot cut or a '||' window "
-        "boundary, keep the language of the user's line, never translate it, never add a translation in brackets and "
-        "never repeat it. overall_soundscape: 1-3 concise English sentences of ambient sound and physical foley only "
-        "(no dialogue). non_diegetic_music: write 'N/A' unless the user explicitly asks for background music / BGM / score. "
-        "Use positive wording (describe what is there, not what is absent).")
+    """What the guide leaves open: length, cuts, speech and music."""
+    return "\n".join(f"- {x}" for x in (
+        f"Plan as much action as fits into {eff:.1f} s at a natural speed; every moment brings something new.",
+        "detailed_description opens with [Shot 1], its look and its framing, without a time.",
+        "Each later shot opens with its number and its time, for example [Shot 2] At 00:04.500, and the times go up.",
+        "People speak only if the notes contain speech or ask for it. A line looks like this: (S1) says: <d>[Chinese] the line</d>, "
+        "or [English]; the same person keeps the same S number.",
+        "Speech stays in the user's language and wording, once, without a translation. A line has up to 16 Chinese characters or "
+        "8 English words, belongs to one person and ends before the shot or the '||' part ends.",
+        "overall_soundscape takes up to three short English sentences on ambience and sounds of movement; speech is not repeated there.",
+        "non_diegetic_music is N/A unless the notes ask for music.",
+        "Describe what can be seen and heard, in positive terms."))
 
 
 def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, float]:
@@ -122,7 +148,7 @@ def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, f
     if route.kind in KEYFRAME_KINDS:
         eff = plan_windows(values)[2]
         return keyframe_system_prompt(route, eff), route, 1, eff
-    guide = (SKILL_DIR / route.guide).read_text(encoding="utf-8").strip()
+    guide = guide_text()
     frames, beats, eff, wsec = plan_windows(values)
     heads = "\n".join(f"{h}:" for h in route.sections)
     if beats >= 2:
@@ -137,7 +163,7 @@ def system_prompt(mode: str, values: dict[str, Any]) -> tuple[str, Route, int, f
         timing = (f"The video is {eff:.2f} s ({frames} frames), one single pass. Output ONE block and never write '||'. "
                   f"Cut times must stay below {eff:.2f} s.")
     first = "Do not write any image-alignment line; start directly with the first section header.\n"
-    sys = (f"=== OFFICIAL MiniMax-H3 PROMPT GUIDE ({route.guide}) ===\n{guide}\n\n"
+    sys = (f"=== MiniMax-H3 PROMPT GUIDE OF tela ===\n{guide}\n\n"
            f"=== TASK ===\n{TASKS.get(route.kind, '')} Follow the guide. "
            + ("<Video 1> is an attached motion reference video (not shown); keep its tag. " if values.get("video") else "")
            + "Write everything in English; keep dialogue / lyrics inside <d>[Language] ...</d> and visible on-screen text "
