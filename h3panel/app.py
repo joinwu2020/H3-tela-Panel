@@ -22,6 +22,8 @@ def f_scroll(mod) -> bool:
 
 
 class App:
+    BAR_TABS = ("tab_queue", "tab_settings")    # opened with the buttons at the bottom, no place in the row of tabs
+
     def __init__(self) -> None:
         core.ensure_utf8_console()          # before any tela process starts
         self.settings = core.Settings()
@@ -48,10 +50,11 @@ class App:
         self._build_actionbar()
         self.nb = ttk.Notebook(self.root)
         self.nb.pack(fill="both", expand=True, padx=6, pady=(6, 0))
-        self.nb.bind("<<NotebookTabChanged>>", lambda e: self._actions_state(), add="+")
+        self.nb.bind("<<NotebookTabChanged>>", lambda e: self._tab_changed(), add="+")
         self.tabs = []
+        self._last_tab = ""
         self._load_tabs()
-        self._actions_state()
+        self._tab_changed()
         self._drag: dict | None = None                         # tabs are put in order with the mouse
         self.nb.bind("<ButtonPress-1>", self._tab_press, add="+")
         self.nb.bind("<B1-Motion>", self._tab_drag, add="+")
@@ -80,9 +83,10 @@ class App:
                 mods.append(mod)
             except Exception:  # noqa: BLE001
                 messagebox.showerror(self.t("app_title"), f"{f.name}\n\n{traceback.format_exc()[-1500:]}")
-        mods.sort(key=lambda m: getattr(m, "ORDER", 99))
+        mods.sort(key=lambda m: (self._stem(m) in self.BAR_TABS, getattr(m, "ORDER", 99)))
         self.tab_default = [self._stem(m) for m in mods]
         self.tab_names = self._my_order(self.tab_default, self.settings.get("tab_order") or [])
+        self.tab_names.sort(key=lambda x: x in self.BAR_TABS)
         for mod in sorted(mods, key=lambda m: self.tab_names.index(self._stem(m))):
             frame = ttk.Frame(self.nb)
             host = frame
@@ -97,6 +101,22 @@ class App:
                 obj = None
             self.nb.add(frame, text=self.t(getattr(mod, "TITLE_KEY", mod.__name__)))
             self.tabs.append(obj)
+
+    # ---- queue and settings: buttons at the bottom; their tab is in the row only while it is open
+    def _tab_changed(self) -> None:
+        now = self.nb.select()
+        for name, path in zip(self.tab_names, self.nb.tabs()):
+            if name not in self.BAR_TABS:
+                if path == now:
+                    self._last_tab = path
+            elif path != now:
+                self.nb.hide(path)
+        self._actions_state()
+
+    def open_bar_tab(self, name: str) -> None:
+        """Open the page; the same button again goes back to the tab you came from."""
+        path = self.nb.tabs()[self.tab_names.index(name)]
+        self.nb.select(self._last_tab if self.nb.select() == path and self._last_tab else path)
 
     # ---- order of the tabs: drag them; right click: back to the default
     @staticmethod
@@ -204,11 +224,13 @@ class App:
         bar = ttk.Frame(self.root, padding=(6, 6, 6, 2))
         bar.pack(side="bottom", fill="x")
         ttk.Separator(self.root).pack(side="bottom", fill="x")
+        for name, side, gap in (("tab_settings", "left", (0, 6)), ("tab_queue", "right", (6, 0))):      # the two corners
+            ttk.Button(bar, text=self.t(name), command=lambda n=name: self.open_bar_tab(n)).pack(side=side, padx=gap)
         self.act_reset = ttk.Button(bar, text=self.t("reset_form"), command=lambda: self._tab_call("reset"))
         self.act_reset.pack(side="left")
         ttk.Label(bar, text="　" + self.t("api_profile")).pack(side="left")
         self.api_var = tk.StringVar(value=core.api_active(self.settings))
-        self.api_box = ttk.Combobox(bar, textvariable=self.api_var, state="readonly", width=18,
+        self.api_box = ttk.Combobox(bar, textvariable=self.api_var, state="readonly", width=14,
                                     values=[p["name"] for p in core.api_profiles(self.settings)])
         self.api_box.pack(side="left", padx=4)
         self.api_box.bind("<<ComboboxSelected>>", lambda e: self.switch_api(self.api_var.get()))
