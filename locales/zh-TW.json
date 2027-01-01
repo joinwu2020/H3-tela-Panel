@@ -914,5 +914,7 @@
   "h_drama_seam": "auto＝warmup:4:5。步數越少，逐窗傳遞越少、越不會累積走樣，但接縫較明顯；average＝完全不逐窗傳遞。可自行輸入 warmup:步數:帶入幀數（5～22）",
   "err_seam": "「接縫」請填 auto、average 或 warmup:步數:帶入幀數（例 warmup:2:5，步數至少 1，幀數 5～22）",
   "h_t2v_seam": "auto＝warmup:4:5。步數越少，逐窗傳遞越少、越不會累積走樣，但接縫較明顯；average＝完全不逐窗傳遞。可自行輸入 warmup:步數:帶入幀數（5～22）",
-  "h_remake_seam": "分窗時才有作用。auto＝換人用 average、編輯用 warmup:4:5。步數越少，逐窗傳遞越少、越不會累積走樣，但接縫較明顯；average＝完全不逐窗傳遞。可自行輸入 warmup:步數:帶入幀數（5～22）"
+  "h_remake_seam": "分窗時才有作用。auto＝換人用 average、編輯用 warmup:4:5。步數越少，逐窗傳遞越少、越不會累積走樣，但接縫較明顯；average＝完全不逐窗傳遞。可自行輸入 warmup:步數:帶入幀數（5～22）",
+  "tab_moved": "分頁順序已儲存（在分頁上按右鍵可恢復預設）",
+  "tab_reset": "恢復預設分頁順序"
 }

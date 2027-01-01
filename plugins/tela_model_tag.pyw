@@ -101,7 +101,45 @@ def read_meta(video: Path) -> dict:
         "video_seconds": data.get("seconds") or p.get("seconds"),
         "tela_version": str(data.get("tela_version") or "").strip(),
         "prompt": str(data.get("prompt") or p.get("prompt") or "").strip(),
+        "options": read_options(data),
     }
+
+
+def read_options(data: dict) -> str:
+    """H3 Panel 的「生成設定」整理成一行；沒有作用的項目（off、空白）不列出"""
+    p = data.get("params") or {}
+    req = (data.get("tela") or {}).get("render_request") or {}
+    job = p.get("mv_job") or data.get("drama_form") or {}
+    on = lambda x: x not in (None, "", "off", "none", [], {})  # noqa: E731
+    out = []
+    if on(p.get("preset")):
+        knots = next((o[6:] for o in req.get("options") or [] if str(o).startswith("knots=")), "")
+        steps = req.get("steps") or (knots.count(",") if knots else None)
+        out.append(str(p["preset"]) + (f" {steps} 步" if steps else ""))
+    size = str(data.get("size") or req.get("size") or "")
+    if re.fullmatch(r"\d+x\d+", size):
+        out.append((f"{p['ratio']} " if re.fullmatch(r"\d+:\d+", str(p.get("ratio") or "")) else "") + size.replace("x", "×"))
+    if req.get("window_frames"):
+        out.append(f"分窗 {req['window_frames']}")
+        if req.get("window_blend"):
+            out.append(f"接縫 {req['window_blend']}")
+    if on(p.get("pic_size")) and p["pic_size"] != "auto" and p.get("pics"):
+        out.append(f"參考圖 {p['pic_size']}")
+    if on(p.get("refmods")):
+        out.append(f"RefMod {p.get('refmod_strength') or 1}")
+    if on(p.get("controlnet")):
+        out.append(f"ControlNet {p.get('cn_strength') or 1}")
+    if on(p.get("latent_up")):
+        out.append(f"二採 {p.get('latent_scale') or ''} 精修 {p.get('latent_denoise')}".replace("  ", " "))
+    up = next((x for x in (data.get("final_up"), (data.get("drama_form") or {}).get("final_up"), p.get("upscaler")) if on(x)), None)
+    if up:
+        out.append(f"放大 {up}")
+    if on(job.get("light")):
+        out.append(f"燈光 {job['light']}")
+    subs = job.get("drama_subs") if "drama_subs" in job else (job.get("subs") if job.get("lyric") else None)
+    if on(subs):
+        out.append(f"字幕 {subs}")
+    return "  ·  ".join(out)
 
 
 def probe(video: Path) -> tuple[int, int, float]:
@@ -310,6 +348,7 @@ class App(tk.Tk):
         self.v_show_seed = tk.BooleanVar(value=True)
         self.v_show_time = tk.BooleanVar(value=True)
         self.v_show_ver = tk.BooleanVar(value=True)
+        self.v_show_opts = tk.BooleanVar(value=False)
         self.v_time = tk.DoubleVar(value=1.0)
         self.v_encoder = tk.StringVar(value="libx264")
         self.v_crf = tk.IntVar(value=16)
@@ -326,7 +365,7 @@ class App(tk.Tk):
         self._build()
         self.load_settings()
         for v in (self.v_outside, self.v_size, self.v_color, self.v_x, self.v_y, self.v_box, self.v_box_alpha, self.v_border, self.v_lh, self.v_pos,
-                  self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_font,
+                  self.v_strength, self.v_show_ckpt, self.v_show_lora, self.v_show_seed, self.v_show_time, self.v_show_ver, self.v_show_opts, self.v_font,
                   self.v_prompt_pos, self.v_psize, self.v_pmax, self.v_palpha, self.v_pextend, self.v_pside):
             v.trace_add("write", lambda *_: self.on_option_change())
         self.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -367,7 +406,8 @@ class App(tk.Tk):
         row.pack(fill="x", pady=2)
         for i, (text, var) in enumerate((("主模型", self.v_show_ckpt), ("全部 LoRA", self.v_show_lora),
                                          ("顯示強度", self.v_strength), ("種子", self.v_show_seed),
-                                         ("生成耗時", self.v_show_time), ("tela 版本", self.v_show_ver))):
+                                         ("生成耗時", self.v_show_time), ("tela 版本", self.v_show_ver),
+                                         ("生成設定", self.v_show_opts))):
             ttk.Checkbutton(row, text=text, variable=var).grid(row=i // 3, column=i % 3, sticky="w", padx=(0, 8))
         ttk.Button(left, text="重新讀 JSON", command=self.reset_text).pack(anchor="e")
 
@@ -635,6 +675,8 @@ class App(tk.Tk):
             lines.append(strip_ext(m["checkpoint"]))
         if self.v_show_lora.get():
             lines += [fmt(name, st) for name, st in m.get("loras", [])]
+        if self.v_show_opts.get() and m.get("options"):
+            lines.append(m["options"])
         info = []
         if self.v_show_seed.get() and m.get("seed") is not None:
             info.append(f"seed {m['seed']}")
@@ -770,6 +812,10 @@ class App(tk.Tk):
 
     def full_filter(self, video: Path, lines: list[str], tag: str, width: int, height: int = 0) -> str:
         band_f, band, where = self.prompt_band(video, width, tag, height)
+        if width > 0 and not self.v_outside.get():           # 畫面上的標籤太長也自動換行，不超出畫面
+            size = self._int(self.v_size, 24)
+            room = max(size * 4, width - 2 * self._int(self.v_x, 16) - 8)
+            lines = [r for ln in lines for r in wrap_text(ln, size, room, self.v_font.get().strip())]
         if self.v_outside.get() and width > 0:               # 標籤放在整個畫面（含提示詞側欄）的上方 / 下方
             tag_f = self.outside_band(lines, tag, width + (band if where in ("left", "right") else 0)) if lines else ""
         elif where in ("left", "right"):                     # keep the tag on the picture, not on the side band
@@ -931,7 +977,7 @@ class App(tk.Tk):
                 "line_height": self.v_lh, "position": self.v_pos, "outside": self.v_outside, "box": self.v_box, "box_alpha": self.v_box_alpha,
                 "border": self.v_border, "show_strength": self.v_strength, "show_ckpt": self.v_show_ckpt,
                 "show_lora": self.v_show_lora, "show_seed": self.v_show_seed, "show_time": self.v_show_time,
-                "show_version": self.v_show_ver, "prompt_position": self.v_prompt_pos, "prompt_size": self.v_psize,
+                "show_version": self.v_show_ver, "show_options": self.v_show_opts, "prompt_position": self.v_prompt_pos, "prompt_size": self.v_psize,
                 "prompt_max_lines": self.v_pmax, "prompt_box_alpha": self.v_palpha, "prompt_extend": self.v_pextend,
                 "prompt_side_width": self.v_pside,
                 "encoder": self.v_encoder,

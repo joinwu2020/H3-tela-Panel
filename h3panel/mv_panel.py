@@ -55,7 +55,7 @@ class MvForm(ModeForm):
         try:
             v = self.mv.job(None)
             plan = core.build_plan("ref", v, s, core.output_dir(s) / "mv_preview.mp4", max(0, int(v.get("seed") or 0)))
-            self.app.show_text(self.t("show_cmd"), core.command_preview(core.render_command(plan, s)))
+            self.app.show_text(self.t("show_cmd"), core.command_preview(core.render_command(plan, s)) + ("" if int(v.get("seed") or 0) > 0 else "\n\n" + self.t("cmd_note_seed")))
         except core.JobError as e:
             self._err(e)
 
@@ -434,7 +434,7 @@ class MvPanel(ttk.Frame):
         out["mv_run"] = "test" if some else "film"
         out["mv_from"] = self.rows()[first]["a"]
         # several songs can wait in the queue: each run carries what its MV file needs
-        out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs", "cast", "final_up")}, "rests": self.m["rests"], "total": self.m["total"]}
+        out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs", "cast", "final_up", "light", "prompt_mode", "scene_note")}, "rests": self.m["rests"], "total": self.m["total"]}
         return out
 
     def _submit(self, some: list[int] | None) -> None:
@@ -547,6 +547,10 @@ class MvPanel(ttk.Frame):
         if err is not None:
             self.say("mv_hint", GREY)
             return self.form._err(err)
+        try:
+            core.film_meta([m["film"]["out"]], dst, **({"final_up": up["spec"]} if (up := m["film"].get("up")) else {}))
+        except OSError:                                        # only information, the film is there
+            pass
         if "from" in m["film"]:
             self.test = str(dst)
             return self.say("mv_test_ok", GREEN, name=dst.name)

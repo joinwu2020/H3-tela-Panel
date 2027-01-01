@@ -316,10 +316,13 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 
 ## Changelog
 
-### 20270101
+### 20270101.1
 
 - New "Seam" option (tela `--window-blend`) in every tab with long-clip windows (text to video, multi-ref, Viggle swap / edit, MV, Drama): `auto` keeps what the tab used before; `warmup:steps:frames` with 4:5, 3:5, 2:5, 1:5 or your own values, fewer steps pass less from window to window; `average` passes nothing on, for long clips that drift towards the end
 - Drama: sizes are checked before joining; clips of another size are listed and, after a yes, deleted and rendered again in the common size, then the film is joined
+- Tabs can be dragged into any order, which is saved; right click a tab for the default order. "Latent join" is now the fourth by default
+- Model tag plugin: new "生成設定" (render settings) option, one line with preset and steps, ratio and size, windows, seam, reference size, upscaling, light and subtitles; long tags on the picture are wrapped
+- Finished MV and Drama films get a `.meta.json` too, so the model tag plugin can read them
 
 ### 20261231.3
 

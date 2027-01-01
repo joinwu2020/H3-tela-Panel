@@ -9,7 +9,7 @@ from tkinter import messagebox, ttk
 from h3panel import core
 from h3panel.widgets import FileList
 
-ORDER = 49
+ORDER = 25
 TITLE_KEY = "tab_decode"
 
 

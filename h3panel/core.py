@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20270101"
+PANEL_VERSION = "20270101.1"
 import hashlib
 import json
 import os
@@ -3057,6 +3057,21 @@ def _tela_version(exe: str) -> str:
 
 
 _VERSION: dict[str, str] = {}
+
+
+def film_meta(clips: list[str], dst: Path, **more) -> None:
+    """meta.json for a finished film (subtitles burned in, clips joined), taken from the render(s) it was made of."""
+    metas = [m for m in (load_json(Path(c).with_suffix(".meta.json"), None) for c in clips) if m]
+    if not metas:
+        return
+    out = {**metas[0], "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "made_of": [Path(c).name for c in clips],
+           "elapsed_s": round(sum(float(m.get("elapsed_s") or 0) for m in metas), 1)}
+    if len(clips) > 1:                                         # every clip has its own seed and prompt
+        out.update(seed=None, prompt="", params={k: x for k, x in (out.get("params") or {}).items() if k != "seed"})
+        out.pop("tela", None)
+        req = (metas[0].get("tela") or {}).get("render_request") or {}
+        out["tela"] = {"render_request": {k: req[k] for k in ("window_frames", "window_overlap", "window_blend", "sampler", "options", "size") if k in req}}
+    save_json(Path(dst).with_suffix(".meta.json"), {**out, **more})
 
 
 def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path:

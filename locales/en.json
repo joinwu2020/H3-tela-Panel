@@ -914,5 +914,7 @@
   "h_drama_seam": "auto = warmup:4:5. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
   "err_seam": "\"Seam\" must be auto, average or warmup:steps:frames (e.g. warmup:2:5, at least 1 step, 5–22 frames)",
   "h_t2v_seam": "auto = warmup:4:5. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
-  "h_remake_seam": "Only with windows. auto = average for a swap, warmup:4:5 for an edit. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)"
+  "h_remake_seam": "Only with windows. auto = average for a swap, warmup:4:5 for an edit. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
+  "tab_moved": "Tab order saved (right click a tab for the default)",
+  "tab_reset": "Default tab order"
 }

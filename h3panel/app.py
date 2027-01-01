@@ -52,6 +52,11 @@ class App:
         self.tabs = []
         self._load_tabs()
         self._actions_state()
+        self._drag: dict | None = None                         # tabs are put in order with the mouse
+        self.nb.bind("<ButtonPress-1>", self._tab_press, add="+")
+        self.nb.bind("<B1-Motion>", self._tab_drag, add="+")
+        self.nb.bind("<ButtonRelease-1>", self._tab_drop, add="+")
+        self.nb.bind("<Button-3>", self._tab_menu, add="+")
         if not widgets.HAS_DND:
             self.status(self.t("no_dnd"))
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
@@ -75,7 +80,10 @@ class App:
                 mods.append(mod)
             except Exception:  # noqa: BLE001
                 messagebox.showerror(self.t("app_title"), f"{f.name}\n\n{traceback.format_exc()[-1500:]}")
-        for mod in sorted(mods, key=lambda m: getattr(m, "ORDER", 99)):
+        mods.sort(key=lambda m: getattr(m, "ORDER", 99))
+        self.tab_default = [self._stem(m) for m in mods]
+        self.tab_names = self._my_order(self.tab_default, self.settings.get("tab_order") or [])
+        for mod in sorted(mods, key=lambda m: self.tab_names.index(self._stem(m))):
             frame = ttk.Frame(self.nb)
             host = frame
             if f_scroll(mod):                         # long forms scroll; the bottom action bar stays fixed
@@ -89,6 +97,76 @@ class App:
                 obj = None
             self.nb.add(frame, text=self.t(getattr(mod, "TITLE_KEY", mod.__name__)))
             self.tabs.append(obj)
+
+    # ---- order of the tabs: drag them; right click: back to the default
+    @staticmethod
+    def _stem(mod) -> str:
+        return Path(getattr(mod, "__file__", mod.__name__)).stem
+
+    @staticmethod
+    def _my_order(default: list[str], mine: list[str]) -> list[str]:
+        """The saved order; a tab that is new since then goes behind its default neighbour."""
+        out = [x for x in dict.fromkeys(mine) if x in default]
+        for i, x in enumerate(default):
+            if x not in out:
+                out.insert(out.index(default[i - 1]) + 1 if i else 0, x)
+        return out
+
+    def _tab_at(self, x: int, y: int) -> int | None:
+        try:
+            return self.nb.index(f"@{x},{y}") if self.nb.identify(x, y) else None
+        except tk.TclError:
+            return None
+
+    def _move_tab(self, a: int, b: int) -> None:
+        self.nb.insert(b, self.nb.tabs()[a])
+        for row in (self.tabs, self.tab_names):                # both follow the notebook, other code looks tabs up by position
+            row.insert(b, row.pop(a))
+
+    def _tab_press(self, e) -> None:
+        i = self._tab_at(e.x, e.y)
+        self._drag = None if i is None else {"i": i, "x": e.x, "y": e.y, "last": e.x, "on": False, "moved": False}
+
+    def _tab_drag(self, e) -> None:
+        d = self._drag
+        if not d:
+            return
+        if not d["on"]:
+            if abs(e.x - d["x"]) < 10:
+                return
+            d["on"] = True
+            self.nb.configure(cursor="sb_h_double_arrow")
+        way, d["last"] = e.x - d["last"], e.x
+        j = self._tab_at(e.x, d["y"])
+        # only in the direction of the mouse: a wide neighbour would otherwise jump to and fro under the pointer
+        if j is not None and ((j > d["i"] and way > 0) or (j < d["i"] and way < 0)):
+            self._move_tab(d["i"], j)
+            d["i"], d["moved"] = j, True
+
+    def _tab_drop(self, _e) -> None:
+        d, self._drag = self._drag, None
+        if not d or not d["on"]:
+            return
+        self.nb.configure(cursor="")
+        if d["moved"]:
+            self.settings["tab_order"] = list(self.tab_names)
+            self.settings.save()
+            self.status(self.t("tab_moved"))
+
+    def _tab_menu(self, e) -> None:
+        if self._tab_at(e.x, e.y) is None:
+            return
+        m = tk.Menu(self.root, tearoff=0)
+        m.add_command(label=self.t("tab_reset"), command=self.reset_tabs)
+        m.tk_popup(e.x_root, e.y_root)
+
+    def reset_tabs(self) -> None:
+        for i, name in enumerate(self.tab_default):
+            j = self.tab_names.index(name)
+            if j != i:
+                self._move_tab(j, i)
+        self.settings["tab_order"] = []
+        self.settings.save()
 
     # ---- events from the queue thread -> UI thread
     def on_event(self, fn) -> None:

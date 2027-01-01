@@ -38,7 +38,7 @@ class DramaForm(ModeForm):
         try:
             v = self.drama.job(self.drama.units(self.drama.picked() or [self.drama.chosen()])[0])
             plan = core.build_plan("ref", v, s, Path(v["save_as"]), max(0, int(v.get("seed") or 0)))
-            self.app.show_text(self.t("show_cmd"), core.command_preview(core.render_command(plan, s)))
+            self.app.show_text(self.t("show_cmd"), core.command_preview(core.render_command(plan, s)) + ("" if int(v.get("seed") or 0) > 0 else "\n\n" + self.t("cmd_note_seed")))
         except core.JobError as e:
             self._err(e)
 
@@ -549,6 +549,11 @@ class DramaPanel(ttk.Frame):
             self.form._err(err)
         else:
             self.film = str(dst)
+            try:
+                core.film_meta(res["clips"], dst, frames=res["frames"], seconds=round(res["frames"] / core.FPS, 3),
+                               drama_form={k: res["form"].get(k) for k in ("chain", "chain_sec", "drama_subs", "final_up", "bgm_vol")})
+            except OSError:                                    # only information, the film is there
+                pass
             self.say("dr_joined", GREEN, n=res["n"], name=dst.name, min=f"{res['frames'] / core.FPS / 60:.1f}")
         self._next()
 

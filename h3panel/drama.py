@@ -450,7 +450,7 @@ def join(d: dict, v: dict, clips: dict, dst: Path, s, note=lambda k: None) -> di
             p.unlink(missing_ok=True)
     if mode != "off" and subs:
         dst.with_suffix(".srt").write_text("".join(f"{i}\n{_stamp(a)} --> {_stamp(b)}\n{t}\n\n" for i, (a, b, t, _) in enumerate(subs, 1)), encoding="utf-8-sig")
-    return {"n": len(lines), "missing": [x["label"] for x in d["lines"] if not clips.get(x["label"])], "frames": at}
+    return {"n": len(lines), "missing": [x["label"] for x in d["lines"] if not clips.get(x["label"])], "frames": at, "clips": files, "form": v}
 
 
 def _ff(cmd: list[str], cwd, name: str) -> None:
