@@ -2,6 +2,7 @@
 """Short drama tab: the shared settings (a ModeForm) with the list of lines below. The work itself is in drama.py."""
 from __future__ import annotations
 
+import copy
 import threading
 import time
 import tkinter as tk
@@ -25,6 +26,21 @@ class DramaForm(ModeForm):
         super().set_values(v)
         self.drama.own, self.drama.own_shot = dict(v.get("own") or {}), dict(v.get("own_shot") or {})
         self.drama.read(quiet=True)
+
+    def load_job(self, r: dict) -> None:
+        """Back from the history: the project and settings of that clip, its lines selected. Texts written by hand since then stay."""
+        v, now = r["values"], self.values()
+        if v.get("form"):
+            new = {**now, **v["form"]}
+        else:                                                  # runs of older versions: only what tela got
+            new = {**now, **{k: v[k] for k in core.default_values("ref") if k in v and k in now and k not in ("prompt", "pics", "seconds", "window")},
+                   **{k: v[k] for k in ("checkpoint", "preset", "loras", "prompt_neg") if k in v}}
+            self.app.status(self.t("old_job_part"))
+        for k in ("own", "own_shot"):
+            new[k] = {**now[k], **((v.get("form") or {}).get(k) or {})}
+        self.drama.want = list(v.get("drama") or [])
+        self.set_values({**new, "seed": r.get("seed", -1)})
+        self.save_state()
 
     def load_state(self) -> None:
         self.set_values(core.load_json(core.DATA / "form_drama.json", None) or {**core.default_values("drama"), "preset": "pika6"})
@@ -53,6 +69,7 @@ class DramaPanel(ttk.Frame):
         self.clips: dict[str, str] = {}                        # label → finished clip
         self.state: dict[str, str] = {}                        # label → wait / run / bad
         self.busy, self._filling, self._i, self._later, self._scan, self._last = False, False, -1, None, 0, 0.0
+        self.want: list[str] = []                              # lines to select when the project has been read
         self._joining = False                                  # a film is being checked or joined; sending lines goes on meanwhile
         self._films: list[dict] = []                           # films to make, one after the other
         self._batches: list[dict] = []                         # lines sent together: their film follows by itself
@@ -172,6 +189,11 @@ class DramaPanel(ttk.Frame):
             return self.form._err(err)
         self.d, self.clips = d, clips
         self.fill()
+        some = [str(n) for n, x in enumerate(self.lines()) if x["label"] in self.want]
+        self.want = []
+        if some:
+            self.tv.selection_set(some)
+            self.tv.see(some[0])
         return self.report()
 
     def report(self) -> None:
@@ -335,6 +357,7 @@ class DramaPanel(ttk.Frame):
             batch.update(lines=film["lines"], whole=film["whole"], film=True, drop=drop or [], v={**film["v"]})
         self._batches.append(batch)
         self.busy, self._last = True, time.time()
+        page = copy.deepcopy({k: x for k, x in v.items() if k not in ("own", "own_shot")})      # for 載回表單
         v["ratio"] = drama.ratio_of(v, d["lines"], s)          # once for all of them
         self.form.save_state()
 
@@ -345,6 +368,8 @@ class DramaPanel(ttk.Frame):
                 box: list = []
                 try:
                     job = self._job(d, unit, v, own, own_shot)
+                    mine = [d["lines"][n]["label"] for n in unit]
+                    job["form"] = {**page, **{k: {x: book[x] for x in mine if x in book} for k, book in (("own", own), ("own_shot", own_shot))}}
                 except Exception as e:  # noqa: BLE001
                     err = err or e
                     if len(units) == 1 or not isinstance(e, core.JobError):
@@ -530,6 +555,9 @@ class DramaPanel(ttk.Frame):
         first, last = (x["label"].split("_")[0] for x in (lines[0], lines[-1]))
         part = "" if f["whole"] else f"_{first}" + (f"-{last}" if last != first else "")
         dst = folder / f"{folder.name}{part}_{time.strftime('%m%d_%H%M%S')}.mp4"
+        files = {clips[x["label"]] for x in lines}
+        if len(files) == 1:                                    # one clip: its own name, so that it is found with its .meta.json
+            dst = self.app.queue._free_name(folder / f"{Path(files.pop()).stem}_{'film' if v['drama_subs'] == 'off' else 'sub'}.mp4")
         self._joining = True
         self.say("dr_joining", i=0, n=len(lines))
 

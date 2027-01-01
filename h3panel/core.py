@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20270101.2"
+PANEL_VERSION = "20270101.3"
 import hashlib
 import json
 import os
@@ -3059,6 +3059,27 @@ def _tela_version(exe: str) -> str:
 _VERSION: dict[str, str] = {}
 
 
+def job_tab(job: dict) -> str:
+    """The tab a job was made in: MV and Drama render in the multi-ref mode."""
+    v = job.get("values") or {}
+    return "mv" if v.get("mv_run") else "drama" if v.get("drama") or v.get("drama_up") else job.get("mode") or ""
+
+
+def job_label(job: dict, t) -> str:
+    tab, mode = job_tab(job), job.get("mode") or ""
+    return t("tab_" + tab) + (" · " + t("tab_" + mode) if mode == "upscale" and tab != mode else "")
+
+
+def job_text(job: dict) -> str:
+    """The prompt column: an MV or Drama job begins with its song or its lines, their prompts all begin alike."""
+    v = job.get("values") or {}
+    mj, lines = v.get("mv_job") or {}, v.get("drama") or []
+    head = Path(mj["song"].replace("\\", "/")).stem + (f" · {mj['light']}" if mj.get("light") not in (None, "", "off") else "") if mj.get("song") else ""
+    if lines:
+        head = lines[0] + (f" – {lines[-1]}" if len(lines) > 1 else "")
+    return ((head + "  |  " if head else "") + str(v.get("prompt") or ""))[:160].replace("\n", " ")
+
+
 def film_meta(clips: list[str], dst: Path, **more) -> None:
     """meta.json for a finished film (subtitles burned in, clips joined), taken from the render(s) it was made of."""
     metas = [m for m in (load_json(Path(c).with_suffix(".meta.json"), None) for c in clips) if m]
@@ -3114,7 +3135,7 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
         "prompt": req.get("prompt", ""),
         "prompt_neg": req.get("prompt_neg", ""),
         "params": {                                   # the form as filled in (load back with 載回表單)
-            **{k: val for k, val in v.items() if k not in ("prompt",)},
+            **{k: val for k, val in v.items() if k not in ("prompt", "form")},
             "preset": v.get("preset"), "seed": job["seed"],
             "lora_strength": loras[0]["strength"] if loras else None,
             "lora2_strength": loras[1]["strength"] if len(loras) > 1 else None,

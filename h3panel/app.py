@@ -214,7 +214,7 @@ class App:
                 if kind == "finished":
                     key = {"done": "job_done", "error": "job_error"}.get(job["status"])
                     if key:
-                        self.status(self.t(key, mode=self.t("tab_" + job["mode"]), sec=job.get("elapsed", 0)))
+                        self.status(self.t(key, mode=core.job_label(job, self.t), sec=job.get("elapsed", 0)))
         except _q.Empty:
             pass
         self._preview_stop()

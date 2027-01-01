@@ -2,6 +2,7 @@
 """Music video tab: the shared settings (a ModeForm) with the list of windows below. The work itself is in mv.py."""
 from __future__ import annotations
 
+import copy
 import hashlib
 import threading
 import time
@@ -46,6 +47,35 @@ class MvForm(ModeForm):
         self.mv.m = {}                                         # so that a new window length does not touch the old list
         super().set_values(mv_cast.from_old(v))
         self.mv.restore(v.get("mv"))
+
+    def load_job(self, r: dict) -> None:
+        """Back from the history: the whole page as it was. Runs of older versions did not keep it: what they know."""
+        v, film = r["values"], None
+        if v.get("form"):
+            new = copy.deepcopy(v["form"])
+        else:
+            job, now = v.get("mv_job") or {}, self.values()
+            base = now if job.get("song") == now["song"] else core.default_values("mv")
+            new = {**base, **{k: v[k] for k in core.default_values("ref") if k in v and k in base and k not in ("prompt", "pics", "seconds")},
+                   **{k: v[k] for k in ("checkpoint", "preset", "loras", "prompt_neg") if k in v},
+                   **{k: x for k, x in job.items() if k not in ("rests", "total")}}
+            if base is not now:                                # the pictures that are nobody are the places
+                who = {c[0] for c in job.get("cast") or []}
+                new["sets"] = [[p, ""] for p in v.get("pics") or [] if p not in who]
+        if r.get("status") == "done" and v.get("mv_run") == "film" and Path(r["out"]).is_file():
+            film = {"out": r["out"], "seed": r.get("seed", 0)}
+            for h in self.app.queue.history:                   # upscaled already: not again for new subtitles
+                w = h.get("values") or {}
+                if w.get("mv_run") == "up" and h.get("status") == "done" and w["mv_m"]["film"].get("out") == r["out"]:
+                    film["up"] = {"out": h["out"], "spec": w["upscaler"]}
+                    break
+        if (new.get("mv") or {}).get("rows"):
+            new["mv"] = {**new["mv"], "film": film or {}}
+        self.set_values({**new, "seed": r.get("seed", -1)})
+        self.mv.test = ""
+        self.save_state()
+        if not v.get("form"):
+            self.app.status(self.t("old_job_part"))
 
     def submit(self) -> None:
         self.mv.render_song()
@@ -432,6 +462,7 @@ class MvPanel(ttk.Frame):
         first, last = (some[0], some[-1]) if some else (0, len(self.rows()) - 1)
         out = mv.job_values(self.m, first, last, v, self.folder(), self.app.settings)
         out["mv_run"] = "test" if some else "film"
+        out["form"] = copy.deepcopy(v)                         # for 載回表單
         out["mv_from"] = self.rows()[first]["a"]
         # several songs can wait in the queue: each run carries what its MV file needs
         out["mv_job"] = {**{k: v.get(k) or "" for k in ("song", "voice", "lyric", "subs", "cast", "final_up", "light", "prompt_mode", "scene_note")}, "rests": self.m["rests"], "total": self.m["total"]}
@@ -530,7 +561,9 @@ class MvPanel(ttk.Frame):
             return None
         self.busy = True
         self.say("mv_joining")
-        dst = core.output_dir(self.app.settings) / time.strftime("%Y%m%d") / f"MV_{Path(v['song']).stem}_{'try_' if 'from' in film else ''}{time.strftime('%H%M%S')}.mp4"
+        src = Path(film["out"])                                # named after its clip, next to it: both belong to the same .meta.json
+        subs = v.get("subs") != "off" and v.get("lyric") and Path(v["lyric"]).is_file()
+        dst = self.app.queue._free_name(src.with_name(f"{src.stem}_{'sub' if subs else 'film'}.mp4"))
 
         def work() -> None:
             err = None

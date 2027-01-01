@@ -916,5 +916,6 @@
   "h_t2v_seam": "auto = warmup:4:5. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
   "h_remake_seam": "Only with windows. auto = average for a swap, warmup:4:5 for an edit. Fewer steps pass less from window to window, so less drift adds up, but seams show more; average passes nothing on. You can type warmup:steps:frames (5–22)",
   "tab_moved": "Tab order saved (right click a tab for the default)",
-  "tab_reset": "Default tab order"
+  "tab_reset": "Default tab order",
+  "old_job_part": "Loaded. This run is from an older version that did not keep the whole page, only the settings it recorded came back"
 }

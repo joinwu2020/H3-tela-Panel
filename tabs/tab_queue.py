@@ -21,7 +21,7 @@ class QueueTab(ttk.Frame):
         # ---- queue
         top = ttk.LabelFrame(pw, text=self.t("queue_now"), padding=6)
         self.q = ttk.Treeview(top, columns=("x", "status", "mode", "prompt", "time"), show="headings", height=5)
-        for c, w in (("x", 34), ("status", 90), ("mode", 90), ("prompt", 520), ("time", 90)):
+        for c, w in (("x", 34), ("status", 90), ("mode", 130), ("prompt", 520), ("time", 90)):
             self.q.heading(c, text="" if c == "x" else self.t("col_" + c))
             self.q.column(c, width=w, stretch=(c == "prompt"), anchor="center" if c == "x" else "w")
         self.q.bind("<Button-1>", self._click_x, add="+")
@@ -49,7 +49,7 @@ class QueueTab(ttk.Frame):
         # ---- history
         hf = ttk.LabelFrame(pw, text=self.t("history"), padding=6)
         self.h = ttk.Treeview(hf, columns=("created", "status", "mode", "prompt", "elapsed"), show="headings", height=8)
-        for c, w in (("created", 150), ("status", 70), ("mode", 80), ("prompt", 480), ("elapsed", 70)):
+        for c, w in (("created", 150), ("status", 70), ("mode", 130), ("prompt", 480), ("elapsed", 70)):
             self.h.heading(c, text=self.t("col_" + c))
             self.h.column(c, width=w, stretch=(c == "prompt"))
         self.h.pack(fill="both", expand=True)
@@ -114,7 +114,7 @@ class QueueTab(ttk.Frame):
             st = self.t("stage_" + j["stage"]) if j is cur and j.get("stage") else self.t("st_" + j["status"])
             if j is cur and j.get("stage") == "rendering" and isinstance(j.get("progress"), int):
                 st += f" {j['progress']}%"
-            vals = ("✕", st, self.t("tab_" + j["mode"]), j["values"].get("prompt", "")[:120].replace("\n", " "), el)
+            vals = ("✕", st, core.job_label(j, self.t), core.job_text(j), el)
             if self.q.exists(j["id"]):
                 self.q.item(j["id"], values=vals)
             else:
@@ -168,8 +168,8 @@ class QueueTab(ttk.Frame):
         self.h.delete(*self.h.get_children())
         for i, r in enumerate(self.app.queue.history):
             self.h.insert("", "end", iid=str(i), values=(r.get("created", ""), self.t("st_" + r.get("status", "")),
-                                                         self.t("tab_" + r.get("mode", "")),
-                                                         (r.get("values") or {}).get("prompt", "")[:120].replace("\n", " "),
+                                                         core.job_label(r, self.t),
+                                                         core.job_text(r),
                                                          f"{r.get('elapsed', 0)}s"))
 
     def _sel(self):
@@ -203,9 +203,13 @@ class QueueTab(ttk.Frame):
         r = (self._sel() or [None])[0]
         if not r:
             return
+        mode = r["mode"] if r["mode"] == "upscale" else core.job_tab(r)
         for tab in self.app.tabs:
-            if getattr(tab, "mode", None) == r["mode"]:
-                tab.set_values(dict(r["values"], seed=r.get("seed", -1)))
+            if getattr(tab, "mode", None) == mode:
+                if hasattr(tab, "load_job"):               # MV, Drama: the job holds the form it was made with
+                    tab.load_job(r)
+                else:
+                    tab.set_values(dict(r["values"], seed=r.get("seed", -1)))
                 self.app.nb.select(self.app.tabs.index(tab))
 
     def error_sel(self):
