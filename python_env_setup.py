@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""H3 Panel 環境安裝（由 安裝環境.bat 呼叫）。
+"""H3 Panel 環境安裝（由 pythonSetup.bat 呼叫）。
 
 1. 檢查目前的 Python：3.10 以上、有 tkinter。不符合就下載官方 Python 3.12 安裝到本資料夾 python\\，
    再用那個 Python 重新執行本腳本。
@@ -131,15 +131,15 @@ def install_subtitle() -> bool:
     say("[選用] 字幕燒錄外掛 prompt_subtitle_burner 的 Whisper 套件（語音對齊 / 語音轉字幕，約 150 MB）")
     say("  不裝也能用：解析提示詞、預覽、AI 修正 / 翻譯、燒錄字幕。")
     if not ask("  要安裝嗎？"):
-        say("  略過。之後要裝，重新執行「安裝環境.bat」即可。")
+        say("  略過。之後要裝，重新執行「pythonSetup.bat」即可。")
         return True
     if not pip_install("requirements-subtitle.txt") or not verify(SUB_CHECK):
-        say("  [警告] Whisper 套件沒有裝好，面板本體不受影響；檢查網路後重跑「安裝環境.bat」。")
+        say("  [警告] Whisper 套件沒有裝好，面板本體不受影響；檢查網路後重跑「pythonSetup.bat」。")
         return False
     if os.name == "nt" and nvidia_gpu():
         say("  偵測到 NVIDIA 顯卡。用 GPU 跑 Whisper 還需要 cuBLAS / cuDNN（下載約 1.2 GB）；不裝就在工具裡把裝置改成 cpu。")
         if ask("  要安裝 GPU 用的 DLL 嗎？") and not pip_install("requirements-subtitle-gpu.txt"):
-            say("  [警告] GPU 用的 DLL 沒有裝好，請先在工具裡把裝置改成 cpu，或重跑「安裝環境.bat」。")
+            say("  [警告] GPU 用的 DLL 沒有裝好，請先在工具裡把裝置改成 cpu，或重跑「pythonSetup.bat」。")
             return False
     say("  Whisper 可以使用（第一次執行時會自動下載模型，large-v3 約 3 GB）。")
     return True
@@ -180,7 +180,7 @@ def main() -> int:
     install_subtitle()
     say()
     say("=" * 60)
-    say("  完成！之後雙擊「啟動H3Panel.bat」開啟程式。")
+    say("  完成！之後雙擊「H3Panel.bat」開啟程式。")
     say("=" * 60)
     return 0
 

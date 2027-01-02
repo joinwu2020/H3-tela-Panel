@@ -97,7 +97,7 @@
   "check_env": "Check environment",
   "found_models": "{ck} checkpoints, {lo} LoRAs",
   "restart_for_language": "Language changes after restart.",
-  "no_dnd": "tkinterdnd2 not installed, drag & drop disabled (run 安裝環境.bat)",
+  "no_dnd": "tkinterdnd2 not installed, drag & drop disabled (run pythonSetup.bat)",
   "confirm_quit_running": "A job is running. Quit and stop it?",
   "tools_hint": "Put your other scripts (.py / .pyw / .bat) in: {path}",
   "tools_empty": "plugins folder is empty",

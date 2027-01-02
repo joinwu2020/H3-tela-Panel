@@ -91,12 +91,12 @@ Put the GGUF and its matching `mmproj` (needed to see reference pictures) into `
 Needs Windows 10/11, an NVIDIA GPU of an architecture tela supports, and a network connection for the first install.
 
 1. Download this project (Code → Download ZIP, or `git clone`) to a path **without non-ASCII characters**, e.g. `C:\Users\you\Desktop\h3panel`.
-2. Double-click **`安裝環境.bat`** ("set up environment", once only):
+2. Double-click **`pythonSetup.bat`** (once only):
    - It looks for `python\` in this folder, then `py -3`, then `python`. If none exists, it downloads the official **Python 3.12** into `python\` in this folder (the system PATH and ComfyUI's Python are not touched).
    - If the Python it finds is too old or has no tkinter (embedded builds, for example), it also installs its own into `python\`.
    - It installs `tkinterdnd2`, `numpy`, `pillow` and `requests` (falling back to a mirror when PyPI fails) and verifies each one.
    - It asks whether to install the Whisper packages for the subtitle plugin (optional; with an NVIDIA card it also offers the GPU DLLs, about 1.2 GB). Run it again later to add them.
-3. From then on, start with **`啟動H3Panel.bat`** ("start H3 Panel").
+3. From then on, start with **`H3Panel.bat`**.
 
 > The batch files contain English only on purpose: cmd reads them in the system code page, and Chinese text inside would break the commands. All messages live in `python_env_setup.py`.
 
@@ -266,8 +266,8 @@ With serve:
 
 ```
 H3Panel.pyw              program entry
-安裝環境.bat             first run: environment setup (calls python_env_setup.py)
-啟動H3Panel.bat          start the program
+pythonSetup.bat          first run: environment setup (calls python_env_setup.py)
+H3Panel.bat              start the program
 python_env_setup.py      installs / checks Python and packages
 requirements.txt         the panel itself
 requirements-subtitle*.txt  optional: Whisper packages / GPU DLLs for the subtitle plugin
@@ -325,7 +325,7 @@ The models folder must be ComfyUI's `models` (the one that contains `diffusion_m
 tela cannot read them. This program uses Windows 8.3 short names first (no files created); only where short names are switched off does it make hard links (no extra space, the same name for the same file) in `data/_ascii`, or `_h3panel_ascii` at the root of another drive.
 
 **Drag & drop does nothing**
-`tkinterdnd2` is missing from the Python in use. Run `安裝環境.bat` again.
+`tkinterdnd2` is missing from the Python in use. Run `pythonSetup.bat` again.
 
 **A job failed for no visible reason**
 Select it in Queue & history → "Error": tela's last 20 lines are included (out of VRAM, for example).

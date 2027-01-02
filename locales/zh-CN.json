@@ -97,7 +97,7 @@
   "check_env": "检查环境",
   "found_models": "找到主模型 {ck} 个、LoRA {lo} 个",
   "restart_for_language": "语言将在重新打开后生效。",
-  "no_dnd": "未安装 tkinterdnd2，拖曳功能禁用（请运行「安装环境.bat」）",
+  "no_dnd": "未安装 tkinterdnd2，拖曳功能禁用（请运行「pythonSetup.bat」）",
   "confirm_quit_running": "还有任务在生成，确定要关闭并停止吗？",
   "tools_hint": "把你的其他脚本（.py / .pyw / .bat）放进：{path}",
   "tools_empty": "plugins 文件夹目前是空的",

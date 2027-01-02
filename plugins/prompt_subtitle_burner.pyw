@@ -822,7 +822,7 @@ class App(tk.Tk):
             from faster_whisper import WhisperModel
         except ImportError:
             raise RuntimeError("沒有安裝 faster-whisper。\n"
-                               "請執行 H3 Panel 資料夾的「安裝環境.bat」，並在詢問 Whisper 套件時選擇安裝。")
+                               "請執行 H3 Panel 資料夾的「pythonSetup.bat」，並在詢問 Whisper 套件時選擇安裝。")
         key = (self.w_model.get(), self.w_device.get())
         if self.whisper_model is None or self.whisper_key != key:
             ct = "float16" if key[1] == "cuda" else "int8"
@@ -840,7 +840,7 @@ class App(tk.Tk):
     def _whisper_err(e):
         msg = str(e)
         if re.search(r"cublas|cudnn|cuda", msg, re.I):
-            msg += "\n\nGPU 用的 DLL 沒裝好：重新執行「安裝環境.bat」安裝，或把裝置改成 cpu。"
+            msg += "\n\nGPU 用的 DLL 沒裝好：重新執行「pythonSetup.bat」安裝，或把裝置改成 cpu。"
         return msg
 
     def _fail(self, title, err):
