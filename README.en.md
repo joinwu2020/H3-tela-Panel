@@ -1,4 +1,4 @@
-# H3 Panel 2027-01-02 MV / Drama
+# H3 Panel 2027-01-02
 
 [繁體中文](README.md) | **English**
 
