@@ -90,6 +90,7 @@ class Preview:
         self.pic = tk.Label(self.root, bg="#0b0f17", bd=0)      # upscale jobs: a real picture, fitted to the window
         self.pic.bind("<Configure>", lambda _e: self.fit_pic())
         self.pic_key, self.photo = None, None
+        self.clip_key, self.frames, self.at = None, [], 0       # tela 0.6.4: the film so far, played in a loop
         self.root.attributes("-topmost", True)
         self.tags: set[str] = set()
         self.stopping = ""
@@ -97,6 +98,35 @@ class Preview:
         self.data: dict = {}
         self.panel = Panel(int(sys.argv[2]) if len(sys.argv) > 2 and sys.argv[2].isdigit() else 0)
         self.root.after(200, self.poll)
+        self.root.after(200, self.play)
+
+    def play(self) -> None:
+        """Next frame of the film so far."""
+        clip = self.data.get("clip")
+        if clip and self.pic.winfo_manager():
+            self.load_clip(clip)
+            if self.frames:
+                self.at = (self.at + 1) % len(self.frames)
+                self.pic.configure(image=self.frames[self.at])
+        self.root.after(int(1000 / max(2.0, min(24.0, float((clip or {}).get("fps") or 6)))), self.play)
+
+    def load_clip(self, clip: dict) -> None:
+        w, h = self.pic.winfo_width(), self.pic.winfo_height()
+        key = (self.data.get("id"), clip["v"], w, h)
+        if key == self.clip_key or w < 20 or h < 20:
+            return
+        try:
+            from PIL import Image, ImageTk
+            with Image.open(clip["sheet"]) as im:
+                sheet = im.convert("RGB")
+            fw, fh = sheet.width // clip["cols"], sheet.height // clip["rows"]
+            k = min(w / fw, h / fh)
+            size = (max(1, int(fw * k)), max(1, int(fh * k)))
+            self.frames = [ImageTk.PhotoImage(sheet.crop((x * fw, y * fh, x * fw + fw, y * fh + fh)).resize(size, Image.BILINEAR))
+                           for x, y in ((i % clip["cols"], i // clip["cols"]) for i in range(clip["n"]))]
+            self.clip_key = key
+        except (OSError, ImportError, tk.TclError):            # being written: the next round gets it
+            pass
 
     def poll(self) -> None:
         if self.panel.gone():
@@ -125,7 +155,7 @@ class Preview:
 
     def fit_pic(self, force: bool = False) -> None:
         """Shrink (never enlarge) the picture to the space in the window."""
-        path = self.data.get("image")
+        path = None if self.data.get("clip") else self.data.get("image")
         w, h = self.pic.winfo_width(), self.pic.winfo_height()
         if not path or w < 20 or h < 20 or (not force and self.pic_key == (path, w, h)):
             return
@@ -148,7 +178,7 @@ class Preview:
         d = self.data
         state = d.get("state", "")
         self.head()
-        if d.get("image"):
+        if d.get("image") or d.get("clip"):
             self.txt.pack_configure(fill="x", expand=False)
             self.txt.configure(height=len(d.get("rows") or []) or 1)
             self.pic.pack(fill="both", expand=True)
@@ -164,7 +194,7 @@ class Preview:
             size = max(3, min(14, int(self.zoom.get())))
         except (tk.TclError, ValueError):
             size = 6
-        if d.get("image"):
+        if d.get("image") or d.get("clip"):
             size = 11                                  # status line, not a picture made of characters
         self.txt.configure(font=("Consolas", size), state="normal")
         self.txt.delete("1.0", "end")

@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20270101.3"
+PANEL_VERSION = "20270102"
 import hashlib
 import json
 import os
@@ -766,6 +766,21 @@ MODES["ideo"] = {"ckpt_hint": r"ideogram", "ckpt_only": r"ideogram", "image": Tr
     {"key": "ideo_lang", "type": "combo", "options": ["en", "en+zh", "zh"], "default": "en"},
 ]}
 PRESETS["ideo"] = [{"id": "ideo12"}]
+# MAGI-2 482B (tela 0.6.4, magi2.py): its own checkpoint folder, companions and prompt form
+MODES["magi2"] = {"ckpt_hint": "", "magi": True, "fields": [
+    {"key": "magi_dir", "type": "file", "kind": "dir", "optional": True},
+    {"key": "pics", "type": "files", "kind": "image", "optional": True, "label": "f_pics_opt"},
+    {"key": "magi_res", "type": "combo", "options": ["540p", "720p"], "default": "540p"},
+    {"key": "ratio", "type": "combo", "options": ["9:16", "16:9", "3:4", "4:3", "1:1", "21:9"], "default": "9:16"},
+    {"key": "seconds", "type": "float", "default": 5.0, "min": 1, "max": 8},
+    {"key": "magi_fps", "type": "combo", "options": ["25", "12.5"], "default": "25"},
+    {"key": "magi_vram", "type": "combo", "options": ["auto", "28gb", "24gb", "20gb", "16gb"], "default": "auto", "editable": True},
+    {"key": "magi_ram", "type": "combo", "options": ["auto", "48gb", "40gb", "32gb"], "default": "48gb", "editable": True},
+    {"key": "magi_crf", "type": "int", "default": 12, "min": 0, "max": 40},
+    {"key": "magi_format", "type": "combo", "options": ["auto", "json", "text"], "default": "auto"},
+]}
+PRESETS["magi2"] = [{"id": "magi_unipc8", "sampler": "unipc", "steps": 8}, {"id": "magi_euler16", "sampler": "euler", "steps": 16},
+                    {"id": "magi_dmd6", "sampler": "euler", "steps": 6, "loras": ["re:magi2?.*dmd2"]}]
 # Music video (tab_mv.py): the multi-ref mode once per part of a song; jobs are queued as "ref"
 _REF = {f["key"]: f for f in MODES["ref"]["fields"]}
 MODES["mv"] = {"ckpt_hint": MODES["ref"]["ckpt_hint"], "fields": [
@@ -983,7 +998,7 @@ def scan_models(s: Settings, refresh: bool = False) -> dict[str, list[str]]:
                 big = p.stat().st_size > 5 * 2**30
             except OSError:
                 big = False
-            if big and _h3_like(rel):
+            if big and _h3_like(rel) and "magi" not in rel.lower():
                 ck.append(str(p))
     if (m / "loras").is_dir():
         for p in sorted((m / "loras").rglob("*.safetensors"), key=lambda x: x.as_posix().lower()):
@@ -1074,6 +1089,14 @@ def error_text(t: Callable, e: Exception) -> str:
         a, _, b = rest.partition("|")
         return t(head, name=a, dir=b, want=b)
     msg = str(e)
+    if head == "err_magi_files":
+        return t(head, names="\n".join("・" + x for x in rest.split("|")))
+    if head == "err_magi_lora":
+        return t(head, name=rest)
+    if head in ("err_magi_json", "err_magi_ear"):
+        return t(head, why=rest)
+    if head == "err_magi_figure":
+        return t(head, n=rest.split(":")[0], have=rest.split(":")[1])
     if msg.startswith("err_need_tela:"):
         _, need, have = msg.split(":")
         return t("err_need_tela", need=need, have=have)
@@ -1210,10 +1233,13 @@ def _build_plan(mode: str, v: dict[str, Any], s: Settings, out_path: Path, seed:
     """
     if not str(v.get("prompt") or "").strip() and not MODES[mode].get("remake"):
         raise JobError("err_prompt")
+    spec = MODES[mode]
+    if spec.get("magi"):
+        from . import magi2
+        return magi2.plan(v, s, out_path, seed, next((p for p in PRESETS[mode] if p["id"] == v.get("preset")), PRESETS[mode][0]))
     ck = v.get("checkpoint") or ""
     if not Path(ck).is_file():
         raise JobError("err_ckpt")
-    spec = MODES[mode]
     models = scan_models(s)
     preset = next((p for p in PRESETS[mode] if p["id"] == v.get("preset")), PRESETS[mode][0])
     A = lambda p: ascii_path(p, s)  # noqa: E731
@@ -1772,8 +1798,8 @@ def render_command(plan: dict[str, Any], s: Settings) -> list[str]:
         if r.get(k):
             cmd += ["--" + k, r[k]]
     lat = latent_path(r["out"]) if r.get("latent_out") else ""
-    cmd += [] if lat else video_flags(s, r)
-    cg = str(s.get("cuda_graph") or "off")
+    cmd += [] if lat or pr.get("magi") else video_flags(s, r)      # MAGI-2 has its settings in its own tab
+    cg = "off" if pr.get("magi") else str(s.get("cuda_graph") or "off")
     if cg in ("on", "auto"):
         cmd += ["--cuda-graph", cg]
     md = str(s.get("metadata") or "embed")
@@ -1980,6 +2006,63 @@ def open_preview_window() -> None:
         pass
 
 
+class LiveClip:
+    """tela 0.6.4 --preview-out: after every step a small mp4 of the whole film so far (up to 48 frames, 512 px).
+    Its frames go as one sheet to the preview window, which plays them instead of the picture made of characters."""
+    COLS, ROWS = 8, 6
+
+    def __init__(self, job: dict, s: "Settings") -> None:
+        folder = Path(os.environ.get("TEMP") or "/tmp") / "h3panel_out"
+        folder.mkdir(parents=True, exist_ok=True)
+        self.job, self.s, self.path, self.n = job, s, folder / f"live_{job['id']}.mp4", 0
+        self.seen, self.end = 0.0, threading.Event()
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    @staticmethod
+    def possible(mode: str, cmd: list[str], s: "Settings") -> bool:
+        import importlib.util
+        return (tela_known_at_least(s, (0, 6, 4)) and not MODES.get(mode, {}).get("image") and "--preview-out" not in cmd
+                and bool(_ff_tool("ffmpeg", s)) and importlib.util.find_spec("PIL") is not None)
+
+    def _run(self) -> None:
+        while not self.end.wait(0.5):
+            self._look()
+
+    def _look(self) -> None:
+        try:
+            m = self.path.stat().st_mtime
+            if m == self.seen:
+                return
+            info, n = probe_video(str(self.path), self.s), count_frames(str(self.path), self.s)
+            sheet = PREVIEW_FILE.parent / f"live_{self.n % 2}.jpg"      # two names: the window may still be reading the last one
+            sheet.parent.mkdir(parents=True, exist_ok=True)
+            r = subprocess.run([_ff_tool("ffmpeg", self.s), "-y", "-v", "error", "-i", str(self.path), "-vf", f"tile={self.COLS}x{self.ROWS}",
+                                "-frames:v", "1", "-q:v", "3", str(sheet)], capture_output=True, creationflags=NOWIN)
+            if r.returncode == 0 and n:
+                self.seen, self.n = m, self.n + 1
+                self.job["_live"] = {"sheet": str(sheet), "v": self.n, "cols": self.COLS, "rows": self.ROWS, "n": min(n, self.COLS * self.ROWS),
+                                     "fps": round(n / info["duration"], 2) if info.get("duration") else 6}
+                if PREVIEW_LAST.get("id") == self.job["id"]:
+                    write_preview({**PREVIEW_LAST, "clip": self.job["_live"], "rows": hud_text(PREVIEW_LAST.get("rows") or [])})
+        except Exception:  # noqa: BLE001 - not there yet or being replaced; a preview never fails the job
+            pass
+
+    def close(self) -> None:
+        self.end.set()
+        self.thread.join(5)
+        self._look()
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def hud_text(rows: list[str]) -> list[str]:
+    """The status texts beside the picture."""
+    from .hud import plain
+    return [t for t in (plain(r).replace("▀", "").strip() for r in rows) if t]
+
+
 def _read_hud(stream, emit: Callable[[str], None], job: dict) -> None:
     """tela --preview output: picture rows → preview file; other lines → log; \r progress → log every 2 s."""
     import codecs
@@ -1998,7 +2081,8 @@ def _read_hud(stream, emit: Callable[[str], None], job: dict) -> None:
 
     def frame(rows: list[str]) -> None:
         last_rows[:] = rows
-        write_preview({"id": job["id"], "title": title, "rows": rows, "state": "running"})
+        live = job.get("_live")
+        write_preview({"id": job["id"], "title": title, "rows": hud_text(rows) if live else rows, "state": "running", **({"clip": live} if live else {})})
         for r in rows:                                   # errors printed inside the HUD must still reach the log
             t = plain(r).strip()
             if t and t not in seen and re.search(r"error|failed|tela:|requires|not found|cannot|invalid", t, re.I):
@@ -2652,6 +2736,7 @@ class Queue:
         env = tela_env()
         pmode = str(self.s.get("preview", "on"))
         pmode = "on" if pmode in ("True", "true") else pmode
+        live = None
         preview = pmode not in ("off", "False", "false", "") and len(cmd) > 1 and cmd[1] == "render"
         if job["mode"] == "upscale":
             preview = False           # tela sends no picture here, and its preview screen can swallow the error message
@@ -2659,6 +2744,9 @@ class Queue:
             if "--preview" not in cmd:
                 fps = str(self.s.get("preview_fps") or "").strip()
                 cmd[2:2] = ["--preview", pmode + (f":fps={fps}" if fps and pmode != "linear" else "")]
+            if LiveClip.possible(job["mode"], cmd, self.s):
+                live = LiveClip(job, self.s)
+                cmd[2:2] = ["--preview-out", str(live.path)]
             env.pop("NO_COLOR", None)
             env.update(TELA_PREVIEW_PROTO="ansi", TERM="xterm-256color")
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}", "rows": [],
@@ -2670,11 +2758,15 @@ class Queue:
         if job["mode"] == "upscale" and PREVIEW_LAST.get("id") == job["id"]:
             write_preview(dict(PREVIEW_LAST))                  # now with the PID, for the Stop button
         if preview:
+            if live:
+                live.thread.start()
             _read_hud(self.proc.stdout, emit, job)
         else:
             _read_lines(self.proc.stdout, emit)
         rc = self.proc.wait()
         self.proc = None
+        if live:
+            live.close()
         if rc == 0 and rq.get("latent_out") and not job.get("cancel"):
             job["stage"] = "decoding"
             self.on_event("stage", job)
@@ -2699,6 +2791,7 @@ class Queue:
         if preview:
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
                            "rows": PREVIEW_LAST.get("rows", []), "state": "cancelled" if job.get("cancel") else ("failed" if rc else "done"),
+                           **({"clip": job["_live"]} if job.get("_live") else {}),
                            "out": job.get("out", "")})
         if job["plan"].get("prep") and rc == 0 and not job.get("cancel"):
             self._trim_output(job, emit)
@@ -2970,7 +3063,7 @@ class Queue:
                                                                          "extend", "guidance", "slg"))
                              else self.engine())
             if job["engine"] == "render" and self.serve.alive():
-                self.on_event("log", {"id": job["id"], "line": "— remake runs with tela render; unloading tela serve —"})
+                self.on_event("log", {"id": job["id"], "line": "— this job runs with tela render; unloading tela serve —"})
                 self.serve.stop()             # free VRAM for the one-shot render
             self.on_event("started", job)
             try:
@@ -3148,6 +3241,7 @@ def write_meta(job: dict, s: Settings, serve: "TelaServe | None" = None) -> Path
         },
         "result": job.get("result") or {},          # tela timings: wall_ms, dit_ms, decode_ms, width, height…
     }
+    meta.update(req.get("info") or {})              # MAGI-2: size by name, 25 / 12.5 fps
     dst = out.with_name(out.stem + ".meta.json")
     save_json(dst, meta)
     return dst

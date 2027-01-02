@@ -1,4 +1,4 @@
-# H3 Panel 2027-01-01 MV/短劇
+# H3 Panel 2027-01-02 MV/短劇
 
 **繁體中文** | [English](README.en.md)
 
@@ -167,6 +167,24 @@ H3 的 C++20 / CUDA 推理引擎。到 **[tela Releases](https://github.com/sfum
 
 此外每個分頁關閉時的內容會自動保留；「佇列與歷史」的「載回表單」可叫回任何一次生成的完整設定。
 
+### MAGI2 分頁（選用）
+
+用 tela 0.6.4 跑 MAGI-2 482B：文字或參考圖生成有聲影片，單次最長 8 秒。模型、顯存、記憶體、畫質都在這個分頁設定，與 H3 的設定無關；LLM 與佇列共用。
+
+所有檔案放在同一個資料夾（子資料夾也會找），在分頁的「MAGI-2 資料夾」選它：
+
+| 檔案 | 來源 |
+|---|---|
+| 主模型整個資料夾：[UD-EXL3-2.5](https://huggingface.co/sfumato-ai/MAGI-2-UD-EXL3-2.5)（170 GB）或 [Dynamic-NVFP4](https://huggingface.co/sfumato-ai/MAGI-2-Dynamic-NVFP4)（280 GB，僅 50 系） | sfumato-ai |
+| `qwen3.5_27b_w4a8_int.safetensors`（18.3 GB） | [Alissonerdx/MAGI-2-ComfyUI](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI) |
+| `tokenizer.json`，放進名稱含 `qwen35` 的子資料夾 | [Qwen/Qwen3.5-27B](https://huggingface.co/Qwen/Qwen3.5-27B) |
+| `model.safetensors`，放進 `turbo-vaed` 子資料夾 | [sand-ai/MAGI-2-TurboVAED](https://huggingface.co/sand-ai/MAGI-2-TurboVAED) |
+| `wan2.2_vae.safetensors`（用參考圖時需要） | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/tree/main/split_files/vae) |
+| `ear_vae_44k.pyt`（第一次使用時自動轉成 safetensors） | [earlab/EAR_VAE](https://huggingface.co/earlab/EAR_VAE/tree/main/pretrained_weight) |
+
+- 提示詞可直接寫自然語言，參考圖依序稱為 `@Image1`、`@Image2`；「優化提示詞」依 tela 的 [MAGI-2 提示詞指南](https://github.com/sfumato-ai/tela/blob/main/docs/MAGI2_PROMPT_GUIDE.md)改寫
+- MAGI-2 授權僅限非商業用途
+
 ### 成品的參數紀錄（`.meta.json`）
 
 每支成功的影片 / 圖片旁邊會自動寫一個同名的 `.meta.json`，例如 `ref_170441_1566693740.mp4` → `ref_170441_1566693740.meta.json`：
@@ -327,6 +345,13 @@ tela 讀不了中文路徑。本程式先用 Windows 8.3 短檔名（不產生�
 ---
 
 ## 版本紀錄
+
+### 20270102
+
+- 配合 tela v0.6.4：
+  - 新分頁「MAGI2」：MAGI-2 482B 以文字或參考圖生成有聲影片，設定獨立於 H3；提示詞優化依 tela 的 MAGI-2 指南
+  - 即時預覽改用新參數 `--preview-out`：每一步完成後播放目前整支影片的清楚動態畫面，取代字塊拼成的縮圖；tela 0.6.3 以下維持原本的預覽
+  - 已對照 0.6.4 的參數與輸出格式，其他功能不需改設定
 
 ### 20270101.3
 

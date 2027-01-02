@@ -112,6 +112,8 @@ class App:
             elif path != now:
                 self.nb.hide(path)
         self._actions_state()
+        from .widgets import refit
+        self.root.after(200, lambda: refit(self.current_tab()))     # hints take fewer lines once the width is known
 
     def open_bar_tab(self, name: str) -> None:
         """Open the page; the same button again goes back to the tab you came from."""

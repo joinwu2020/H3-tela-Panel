@@ -819,6 +819,11 @@ def _enhance(mode: str, values: dict[str, Any], s: dict) -> str:
         user = f"Notes: {brief}\nWrite the prompt."
         with _LOCK:
             return _chat_direct(ideogram_system_prompt(values), user, s, pics)
+    if mode == "magi2":
+        from . import magi2
+        pics = [p for p in (values.get("pics") or []) if Path(p).is_file()][:9]
+        with _LOCK:
+            return magi2.enhance(values, brief, lambda sy, u: _chat_direct(sy, u, s, pics), str(s.get("t8_language") or "中文"))
     if mode in ("t2v", "fl", "ref") and _use_h3_skill(mode, values, s):
         return _h3_skill_prompt(mode, values, brief, s)
     if mode == "img" and _use_h3_skill(mode, values, s):       # caption rules for H3-Image

@@ -1,4 +1,4 @@
-# H3 Panel 2027-01-01 MV / Drama
+# H3 Panel 2027-01-02 MV / Drama
 
 [繁體中文](README.md) | **English**
 
@@ -167,6 +167,24 @@ At the top of every tab: **Save** stores the whole form under a name (prompt, fi
 
 Each tab also keeps its contents when you close the program, and "Load into form" in Queue & history restores the complete settings of any earlier run.
 
+### MAGI2 tab (optional)
+
+Runs MAGI-2 482B with tela 0.6.4: video with sound from text or reference pictures, up to 8 s in one pass. Model, VRAM, RAM and quality are set in this tab and have nothing to do with the H3 settings; the LLM and the queue are shared.
+
+Put all files into one folder (subfolders are searched too) and choose it under "MAGI-2 folder":
+
+| File | Source |
+|---|---|
+| The whole model folder: [UD-EXL3-2.5](https://huggingface.co/sfumato-ai/MAGI-2-UD-EXL3-2.5) (170 GB) or [Dynamic-NVFP4](https://huggingface.co/sfumato-ai/MAGI-2-Dynamic-NVFP4) (280 GB, RTX 50 only) | sfumato-ai |
+| `qwen3.5_27b_w4a8_int.safetensors` (18.3 GB) | [Alissonerdx/MAGI-2-ComfyUI](https://huggingface.co/Alissonerdx/MAGI-2-ComfyUI) |
+| `tokenizer.json`, in a subfolder with `qwen35` in its name | [Qwen/Qwen3.5-27B](https://huggingface.co/Qwen/Qwen3.5-27B) |
+| `model.safetensors`, in a subfolder `turbo-vaed` | [sand-ai/MAGI-2-TurboVAED](https://huggingface.co/sand-ai/MAGI-2-TurboVAED) |
+| `wan2.2_vae.safetensors` (for reference pictures) | [Comfy-Org/Wan_2.2_ComfyUI_Repackaged](https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/tree/main/split_files/vae) |
+| `ear_vae_44k.pyt` (turned into safetensors at first use) | [earlab/EAR_VAE](https://huggingface.co/earlab/EAR_VAE/tree/main/pretrained_weight) |
+
+- Plain sentences work as a prompt; reference pictures are `@Image1`, `@Image2` in order. "Enhance" rewrites by tela's [MAGI-2 prompt guide](https://github.com/sfumato-ai/tela/blob/main/docs/MAGI2_PROMPT_GUIDE.md)
+- The MAGI-2 licence allows non-commercial use only
+
 ### Settings record of each result (`.meta.json`)
 
 Every finished video or image gets a `.meta.json` of the same name, e.g. `ref_170441_1566693740.mp4` → `ref_170441_1566693740.meta.json`:
@@ -315,6 +333,13 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 ---
 
 ## Changelog
+
+### 20270102
+
+- For tela v0.6.4:
+  - New tab "MAGI2": video with sound from text or reference pictures with MAGI-2 482B, its settings apart from H3; prompts enhanced by tela's MAGI-2 guide
+  - The live preview uses the new `--preview-out`: after every step it plays the whole film so far as a clear moving picture instead of a thumbnail made of characters; tela 0.6.3 and older keep the previous preview
+  - Flags and output checked against 0.6.4, no other setting has to change
 
 ### 20270101.3
 

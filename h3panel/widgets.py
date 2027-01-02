@@ -756,7 +756,7 @@ class ModeForm(ttk.Frame):
             self.rowconfigure(r, weight=0)          # the prompt box takes the spare height, lists stay compact
             r += 1
         if opts:
-            self.adv_open = tk.BooleanVar(value=bool(self.app.settings.get("fold_open_" + self.mode, False)))
+            self.adv_open = tk.BooleanVar(value=bool(self.app.settings.get("fold_open_" + self.mode, self.mode == "magi2")))
             self.adv_btn = ttk.Button(self, command=self._toggle_adv, style="Toolbutton")
             self.adv_btn.grid(row=r, column=0, columnspan=3, sticky="w", pady=(4, 2))
             r += 1
@@ -816,6 +816,9 @@ class ModeForm(ttk.Frame):
         self._label(r, "prompt_neg")
         self.neg = tk.StringVar()
         ttk.Entry(self, textvariable=self.neg).grid(row=r, column=1, columnspan=2, sticky="ew", pady=3)
+        if self.mode == "magi2":                        # sampled without guidance: a negative prompt has no effect
+            for w in self.grid_slaves(row=r):
+                w.grid_remove()
         r += 1
         self._label(r, "seed")
         self.seed = tk.StringVar(value="-1")
@@ -824,6 +827,8 @@ class ModeForm(ttk.Frame):
         ttk.Spinbox(sf, textvariable=self.seed, from_=-1, to=2**31 - 1, width=14).pack(side="left")
         ttk.Label(sf, text=self.t("seed_hint"), foreground="#888").pack(side="left", padx=6)
         r += 1
+        if self.mode == "magi2":                        # another model folder: list its models at once
+            self.widgets["magi_dir"].var.trace_add("write", lambda *_: self.refresh_models())
         # 加入佇列 / 停止 / 釋放 VRAM / 顯示指令 live in the app's fixed bottom bar (shared by every tab)
         self.refresh_models()
 
@@ -868,9 +873,16 @@ class ModeForm(ttk.Frame):
         cks = sorted(m["checkpoints"], key=lambda p: (0 if hint.search(Path(p).name) else 1,
                                                        0 if variant and variant in Path(p).name.lower() else 1,
                                                        Path(p).name.lower()))
+        names = [Path(p).name for p in cks]
+        magi = self.mode == "magi2"
+        if magi:                                   # a folder of parts each, and its own LoRAs
+            from . import magi2
+            own = self.widgets["magi_dir"].get() if "magi_dir" in self.widgets else ""
+            cks, m = magi2.models(own), dict(m, loras=list(magi2.loras(own)))
+            names = [magi2.model_name(p) for p in cks]
         self._ck_paths = cks
-        self.ckpt_box["values"] = [Path(p).name for p in cks]
-        self.loras.set_files(m["loras"])
+        self.ckpt_box["values"] = names
+        self.loras.set_files([x for x in m["loras"] if magi or "magi" not in x.lower()])
         cur = getattr(self, "_want_ckpt", "")
         if cur in cks:
             self.ckpt_box.current(cks.index(cur))
@@ -1071,7 +1083,8 @@ class ModeForm(ttk.Frame):
         core.save_json(core.DATA / f"form_{self.mode}.json", self.values())
 
     def reset(self) -> None:
-        self.set_values(core.default_values(self.mode))
+        keep = {"magi_dir": self.widgets["magi_dir"].get(), "checkpoint": self.ckpt_path()} if self.mode == "magi2" else {}
+        self.set_values({**core.default_values(self.mode), **keep})
 
     # ---- actions
     def _err(self, e: Exception) -> None:
@@ -1154,7 +1167,7 @@ class ModeForm(ttk.Frame):
             plan = core.build_plan(self.mode, v, s, core.output_dir(s) / f"{self.mode}_preview{ext}", max(0, seed))
         except core.JobError as e:
             return self._err(e)
-        if self.app.queue.engine() == "serve":
+        if self.app.queue.engine() == "serve" and self.mode != "magi2":
             import json
             serve = [core.tela_exe(s), "serve", *core._profile_flags(plan["profile"]), "--preview", "off"]
             text = (self.t("cmd_serve_head") + "\n" + core.command_preview(serve) + "\n\n"
