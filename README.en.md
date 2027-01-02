@@ -334,12 +334,13 @@ Select it in Queue & history → "Error": tela's last 20 lines are included (out
 
 ## Changelog
 
-### 20270102
+### 20270102.1
 
 - For tela v0.6.4:
   - New tab "MAGI2": video with sound from text or reference pictures with MAGI-2 482B, its settings apart from H3; prompts enhanced by tela's MAGI-2 guide
   - The live preview uses the new `--preview-out`: after every step it plays the whole film so far as a clear moving picture instead of a thumbnail made of characters; tela 0.6.3 and older keep the previous preview
   - Flags and output checked against 0.6.4, no other setting has to change
+- Fixed `--quant text=…`: with a 4-bit text encoder file (NVFP4, INT4) a precision that does not match the file is no longer sent, tela reads it from the file; `auto` is recommended for the text encoder precision
 
 ### 20270101.3
 

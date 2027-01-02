@@ -944,5 +944,8 @@
   "h_magi2_magi_vram": "--vram-budget：auto 由 tela 決定；要留顯存給其他程式時再限制",
   "f_magi_crf": "畫質 CRF",
   "h_magi2_magi_crf": "越小畫質越好、檔案越大",
-  "err_magi_lora": "「MAGI-2 資料夾」裡找不到 LoRA：{name}"
+  "err_magi_lora": "「MAGI-2 資料夾」裡找不到 LoRA：{name}",
+  "pv_first": "第一步完成後顯示畫面",
+  "pv_prep": "準備中：讀取文字編碼器、編碼每一窗的提示詞，接著載入模型",
+  "pv_old": "舊版畫面"
 }

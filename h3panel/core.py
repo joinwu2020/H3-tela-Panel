@@ -6,7 +6,7 @@ No UI code here, so any front-end (Tk now, Qt later) can reuse it.
 from __future__ import annotations
 
 
-PANEL_VERSION = "20270102"
+PANEL_VERSION = "20270102.1"
 import hashlib
 import json
 import os
@@ -1126,7 +1126,9 @@ def h3_global_flags(s: "Settings") -> list[str]:
     if vd != "int8":
         f += ["--quant", f"vae-video-dec={vd}"]
     tq = str(s.get("text_quant") or "auto")
-    if tq != "auto":
+    te = Path(str(s.get("text_encoder") or "")).name.lower()
+    kind = "nvfp4" if "nvfp4" in te else "w4a8" if re.search(r"int4|w4a8", te) else ""
+    if tq != "auto" and not (kind and not tq.startswith(kind)):      # a 4-bit file has its own precision, tela reads it from the file
         f += ["--quant", f"text={tq}"]
     f += memory_flags(s)
     gl = str(s.get("gpu_limit") or "100").strip().rstrip("%")
@@ -2043,7 +2045,7 @@ class LiveClip:
                 self.job["_live"] = {"sheet": str(sheet), "v": self.n, "cols": self.COLS, "rows": self.ROWS, "n": min(n, self.COLS * self.ROWS),
                                      "fps": round(n / info["duration"], 2) if info.get("duration") else 6}
                 if PREVIEW_LAST.get("id") == self.job["id"]:
-                    write_preview({**PREVIEW_LAST, "clip": self.job["_live"], "rows": hud_text(PREVIEW_LAST.get("rows") or [])})
+                    write_preview({**PREVIEW_LAST, **live_info(self.job)})
         except Exception:  # noqa: BLE001 - not there yet or being replaced; a preview never fails the job
             pass
 
@@ -2057,10 +2059,13 @@ class LiveClip:
             pass
 
 
-def hud_text(rows: list[str]) -> list[str]:
-    """The status texts beside the picture."""
-    from .hud import plain
-    return [t for t in (plain(r).replace("▀", "").strip() for r in rows) if t]
+def live_info(job: dict) -> dict:
+    """For the preview window: this job sends a moving picture of this shape, so its place is kept free from the start."""
+    if not job.get("_clip"):
+        return {}
+    rq = job["plan"]["req"]
+    m = re.fullmatch(r"(\d+)x(\d+)", str((rq.get("info") or {}).get("size") or rq.get("size") or ""))
+    return {"live": True, "aspect": [int(m[1]), int(m[2])] if m else [], **({"clip": job["_live"]} if job.get("_live") else {})}
 
 
 def _read_hud(stream, emit: Callable[[str], None], job: dict) -> None:
@@ -2081,8 +2086,8 @@ def _read_hud(stream, emit: Callable[[str], None], job: dict) -> None:
 
     def frame(rows: list[str]) -> None:
         last_rows[:] = rows
-        live = job.get("_live")
-        write_preview({"id": job["id"], "title": title, "rows": hud_text(rows) if live else rows, "state": "running", **({"clip": live} if live else {})})
+        live = live_info(job)
+        write_preview({"id": job["id"], "title": title, "rows": rows, "state": "running", **live})
         for r in rows:                                   # errors printed inside the HUD must still reach the log
             t = plain(r).strip()
             if t and t not in seen and re.search(r"error|failed|tela:|requires|not found|cannot|invalid", t, re.I):
@@ -2747,10 +2752,11 @@ class Queue:
             if LiveClip.possible(job["mode"], cmd, self.s):
                 live = LiveClip(job, self.s)
                 cmd[2:2] = ["--preview-out", str(live.path)]
+                job["_clip"] = True
             env.pop("NO_COLOR", None)
             env.update(TELA_PREVIEW_PROTO="ansi", TERM="xterm-256color")
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}", "rows": [],
-                           "state": "running"})
+                           "state": "running", **live_info(job)})
             open_preview_window()
         self.proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, creationflags=TELA_FLAGS,
                                      stdin=subprocess.DEVNULL, env=env,
@@ -2791,7 +2797,7 @@ class Queue:
         if preview:
             write_preview({"id": job["id"], "title": f"{job['mode']} · {Path(job['out']).name}",
                            "rows": PREVIEW_LAST.get("rows", []), "state": "cancelled" if job.get("cancel") else ("failed" if rc else "done"),
-                           **({"clip": job["_live"]} if job.get("_live") else {}),
+                           **live_info(job),
                            "out": job.get("out", "")})
         if job["plan"].get("prep") and rc == 0 and not job.get("cancel"):
             self._trim_output(job, emit)

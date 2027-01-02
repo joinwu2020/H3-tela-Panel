@@ -944,5 +944,8 @@
   "h_magi2_magi_vram": "--vram-budget: auto leaves it to tela; limit it to keep VRAM for other programs",
   "f_magi_crf": "Quality CRF",
   "h_magi2_magi_crf": "lower = better picture, larger file",
-  "err_magi_lora": "LoRA not found in the \"MAGI-2 folder\": {name}"
+  "err_magi_lora": "LoRA not found in the \"MAGI-2 folder\": {name}",
+  "pv_first": "The picture comes after the first step",
+  "pv_prep": "Reading the text encoder and the prompt of every window, then the model loads",
+  "pv_old": "Classic view"
 }

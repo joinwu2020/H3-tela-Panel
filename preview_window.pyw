@@ -8,6 +8,7 @@ It closes by itself when the panel is gone (closed, crashed or ended), so window
 """
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -17,7 +18,7 @@ from tkinter import ttk
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
-from h3panel.hud import segments  # noqa: E402
+from h3panel.hud import hud_text, segments  # noqa: E402
 
 FILE = Path(sys.argv[1]) if len(sys.argv) > 1 else ROOT / "data" / "preview" / "current.json"
 
@@ -53,7 +54,8 @@ def _lang() -> dict:
     base = {"pv_title": "tela preview", "pv_wait": "Waiting for tela preview…", "pv_running": "Rendering",
             "pv_done": "Done", "pv_failed": "Failed", "pv_open": "Open output", "pv_top": "Always on top",
             "pv_zoom": "Size", "pv_stop": "Stop", "pv_stop_ask": "Stop the tela job that is running now?",
-            "pv_stopping": "Stopping…", "pv_cancelled": "Stopped"}
+            "pv_stopping": "Stopping…", "pv_old": "Classic view", "pv_first": "The picture comes after the first step",
+            "pv_prep": "Reading the text encoder and the prompts, then the model loads", "pv_cancelled": "Stopped"}
     return {k: loc.get(k, v) for k, v in base.items()}
 
 
@@ -76,20 +78,25 @@ class Preview:
         self.top = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text=self.t["pv_top"], variable=self.top,
                         command=lambda: self.root.attributes("-topmost", self.top.get())).pack(side="right")
+        self.old = tk.BooleanVar(value=bool(g.get("old")))      # the small picture made of characters, as before tela 0.6.4
+        ttk.Checkbutton(bar, text=self.t["pv_old"], variable=self.old, command=self.switch).pack(side="right", padx=(0, 6))
         self.zoom = tk.IntVar(value=int(g.get("zoom") or 9))
-        ttk.Spinbox(bar, from_=3, to=14, width=3, textvariable=self.zoom, command=self.redraw).pack(side="right")
+        ttk.Spinbox(bar, from_=3, to=14, width=3, textvariable=self.zoom, command=self.zoomed).pack(side="right")
         ttk.Label(bar, text=self.t["pv_zoom"]).pack(side="right", padx=(8, 2))
         self.open_btn = ttk.Button(bar, text=self.t["pv_open"], command=self.open_out, state="disabled")
         self.open_btn.pack(side="right", padx=6)
         self.stop_btn = ttk.Button(bar, text="■ " + self.t["pv_stop"], command=self.stop, state="disabled")
         self.stop_btn.pack(side="right")
         self.info.pack(side="left", fill="x", expand=True)          # last: a long file name must not push the buttons out
-        self.txt = tk.Text(self.root, bg="#0b0f17", fg="#cbd5e1", bd=0, highlightthickness=0, wrap="none",
+        self.body = tk.Frame(self.root, bg="#0b0f17", width=100, height=100)
+        self.body.pack(fill="both", expand=True)
+        self.body.bind("<Configure>", lambda _e: self.arrange())
+        self.txt = tk.Text(self.body, bg="#0b0f17", fg="#cbd5e1", bd=0, highlightthickness=0, wrap="none",
                            font=("Consolas", 6), state="disabled", cursor="arrow")
-        self.txt.pack(fill="both", expand=True)
-        self.pic = tk.Label(self.root, bg="#0b0f17", bd=0)      # upscale jobs: a real picture, fitted to the window
+        self.pic = tk.Label(self.body, bg="#0b0f17", fg="#64748b", bd=0)      # upscale jobs: a real picture, fitted to the window
         self.pic.bind("<Configure>", lambda _e: self.fit_pic())
         self.pic_key, self.photo = None, None
+        self.sized = ("", [])
         self.clip_key, self.frames, self.at = None, [], 0       # tela 0.6.4: the film so far, played in a loop
         self.root.attributes("-topmost", True)
         self.tags: set[str] = set()
@@ -100,12 +107,81 @@ class Preview:
         self.root.after(200, self.poll)
         self.root.after(200, self.play)
 
+    TEXT_W, TEXT_H = 430, 134                          # room for the status texts of tela
+
+    def live(self) -> bool:
+        return bool(self.data.get("live")) and not self.old.get()
+
+    def switch(self) -> None:
+        self.clip_key = None
+        self.redraw()
+
+    def shape(self) -> float:
+        """Width / height of the film that is being made."""
+        d, clip = self.data, self.data.get("clip") or {}
+        w, h = clip.get("size") or (clip and self.sized[0] == d.get("id") and self.sized[1]) or d.get("aspect") or (9, 16)
+        return w / h
+
+    def arrange(self) -> None:
+        """One layout for a job from beginning to end. Upright film: picture left, texts right; wide film: picture above,
+        texts below. The picture is as large as the window allows."""
+        d, w, h = self.data, self.body.winfo_width(), self.body.winfo_height()
+        if self.live():
+            a = self.shape()
+            if a <= 1:
+                pw = max(40, min(int(h * a), w - min(self.TEXT_W, w // 2)))
+                self.pic.place(x=0, y=0, width=pw, height=h)
+                self.txt.place(x=pw + 12, y=8, width=max(10, w - pw - 12), height=h - 8)
+            else:
+                th = min(self.TEXT_H, h // 2)
+                self.pic.place(x=0, y=0, width=w, height=h - th)
+                self.txt.place(x=8, y=h - th + 6, width=w - 8, height=th - 6)
+        elif d.get("image"):
+            th = 20 * max(1, len(d.get("rows") or []))
+            self.txt.place(x=0, y=0, width=w, height=th)
+            self.pic.place(x=0, y=th, width=w, height=h - th)
+        else:                                          # tela 0.6.3 and older: picture and texts are one block of characters
+            self.pic.place_forget()
+            self.txt.place(x=0, y=0, width=w, height=h)
+
+    def lines(self) -> list:
+        """The texts of tela. The model name after "loading" gets its own line, which keeps the block narrow; until the
+        model loads, a line says what the wait is for."""
+        rows = self.data.get("rows") or []
+        if not self.live():
+            return rows
+        rows = hud_text(rows)
+        out, loads = [], False
+        for r in rows:
+            if re.search(r"\d+/\d+", r) and "blocks" in r:
+                loads = True
+                head, dot, name = r.rpartition("·")
+                if dot and not re.search(r"\d\s*s\s*$", re.sub(r"\x1b\[[0-9;]*m", "", name)):
+                    out += [head.rstrip(), "  " + name.strip()]
+                    continue
+            out.append(r)
+        return out + ([] if loads or self.data.get("clip") or self.data.get("state") != "running" else ["", self.t["pv_prep"]])
+
+    def zoomed(self) -> None:
+        """Size: larger characters, or with a real picture a window that fits a larger picture."""
+        d = self.data
+        if self.live() or d.get("image"):
+            z = max(3, min(14, int(self.zoom.get())))
+            a = self.shape() if self.live() else 16 / 9
+            bar = self.root.winfo_height() - self.body.winfo_height()
+            w, h = (int(z * 50 * a) + self.TEXT_W, z * 50) if a <= 1 else (z * 80, int(z * 80 / a) + self.TEXT_H)
+            self.root.geometry(f"{max(w, 460)}x{h + bar}")
+        else:
+            self.redraw()
+
     def play(self) -> None:
-        """Next frame of the film so far."""
-        clip = self.data.get("clip")
+        """Next frame of the film so far. It stands still when the job is over."""
+        clip = self.data.get("clip") if self.live() else None
+        if clip and self.sized[0] == self.data.get("id"):
+            clip.setdefault("size", self.sized[1])
         if clip and self.pic.winfo_manager():
             self.load_clip(clip)
-            if self.frames:
+            if self.frames and self.data.get("state") == "running":
                 self.at = (self.at + 1) % len(self.frames)
                 self.pic.configure(image=self.frames[self.at])
         self.root.after(int(1000 / max(2.0, min(24.0, float((clip or {}).get("fps") or 6)))), self.play)
@@ -125,6 +201,12 @@ class Preview:
             self.frames = [ImageTk.PhotoImage(sheet.crop((x * fw, y * fh, x * fw + fw, y * fh + fh)).resize(size, Image.BILINEAR))
                            for x, y in ((i % clip["cols"], i // clip["cols"]) for i in range(clip["n"]))]
             self.clip_key = key
+            self.at = min(self.at, len(self.frames) - 1)
+            self.pic.configure(image=self.frames[self.at])     # the pictures before are gone: also while it stands still
+            if clip.get("size") != [fw, fh]:
+                clip["size"] = [fw, fh]
+                self.sized = (self.data.get("id"), [fw, fh])
+                self.arrange()
         except (OSError, ImportError, tk.TclError):            # being written: the next round gets it
             pass
 
@@ -151,7 +233,8 @@ class Preview:
         if d.get("started") and state == "running":
             sec = max(0, int(time.time() - d["started"]))
             run = f" {sec // 60}:{sec % 60:02d}"
-        self.info.configure(text=f"{self.t.get('pv_' + state, state)}{run} · {d.get('title', '')}" if d else self.t["pv_wait"])
+        mark, colour = {"done": ("✓ ", "#15803d"), "failed": ("✕ ", "#b91c1c"), "cancelled": ("■ ", "#b91c1c")}.get(state, ("", ""))
+        self.info.configure(text=f"{mark}{self.t.get('pv_' + state, state)}{run} · {d.get('title', '')}" if d else self.t["pv_wait"], foreground=colour)
 
     def fit_pic(self, force: bool = False) -> None:
         """Shrink (never enlarge) the picture to the space in the window."""
@@ -178,14 +261,13 @@ class Preview:
         d = self.data
         state = d.get("state", "")
         self.head()
-        if d.get("image") or d.get("clip"):
-            self.txt.pack_configure(fill="x", expand=False)
-            self.txt.configure(height=len(d.get("rows") or []) or 1)
-            self.pic.pack(fill="both", expand=True)
+        self.arrange()
+        if self.live() and not d.get("clip"):
+            self.frames, self.clip_key = [], None
+            self.pic.configure(image="", text=self.t["pv_first"], bg="#111827", wraplength=max(60, self.pic.winfo_width() - 16))
+        elif d.get("image"):
+            self.pic.configure(bg="#0b0f17")
             self.fit_pic(force=True)
-        elif self.pic.winfo_manager():
-            self.pic.pack_forget()
-            self.txt.pack_configure(fill="both", expand=True)
         self.open_btn.configure(state="normal" if state == "done" and d.get("out") else "disabled")
         if state != "running":
             self.stopping = ""
@@ -194,11 +276,11 @@ class Preview:
             size = max(3, min(14, int(self.zoom.get())))
         except (tk.TclError, ValueError):
             size = 6
-        if d.get("image") or d.get("clip"):
-            size = 11                                  # status line, not a picture made of characters
+        if d.get("image") or self.live():
+            size = 10                                  # status line, not a picture made of characters
         self.txt.configure(font=("Consolas", size), state="normal")
         self.txt.delete("1.0", "end")
-        for row in d.get("rows") or []:
+        for row in self.lines():
             for text, fg, bg in segments(row):
                 tag = f"c{fg[1:] or 'x'}_{bg[1:] or 'x'}"
                 if tag not in self.tags:
@@ -234,7 +316,7 @@ class Preview:
     def close(self) -> None:
         """Remember size, position and text size for the next time."""
         try:
-            self.geo_file.write_text(json.dumps({"geometry": self.root.geometry(), "zoom": int(self.zoom.get())}),
+            self.geo_file.write_text(json.dumps({"geometry": self.root.geometry(), "zoom": int(self.zoom.get()), "old": bool(self.old.get())}),
                                      encoding="utf-8")
         except (OSError, tk.TclError, ValueError):
             pass

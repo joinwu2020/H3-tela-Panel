@@ -24,6 +24,17 @@ def plain(text: str) -> str:
     return _CSI.sub("", text)
 
 
+def hud_text(rows: list[str]) -> list[str]:
+    """The status texts beside the picture, in their colours."""
+    out = []
+    for r in rows:
+        r = r.replace("▀", "")
+        if plain(r).strip():
+            m = re.match(r"(?:\x1b\[[0-9;]*m|\s)*", r)
+            out.append("".join(re.findall(r"\x1b\[[0-9;]*m", m[0])[-2:]) + r[m.end():])
+    return out
+
+
 class HudScreen:
     def __init__(self, on_log: Callable[[str], None], on_frame: Callable[[list[str]], None],
                  on_status: Callable[[str], None] | None = None, interval: float = 0.15) -> None:
